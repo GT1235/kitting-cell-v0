@@ -1,6 +1,6 @@
 """Build a tiny synthetic LeRobotDataset that matches the kitting-cell contract.
 
-Only for CPU smoke-testing the ACT training command and policy wrapper; the data is noise.
+Only for smoke-testing the ACT training command and policy wrapper; the data is noise.
 Feature layout is the dataset contract in docs/STATUS.md (what expert/ writes):
   observation.images.overhead, observation.images.wrist : video 240x320x3
   observation.state : float32[6] joint positions (rad)

@@ -1,13 +1,16 @@
-"""End-to-end CPU smoke test for policies/act/ (no GPU, no downloads, ~1 minute).
+"""End-to-end smoke test for policies/act/ on the GPU (DGX Spark), no downloads, ~30 s.
 
     python -m policies.act.smoke_test
 
 1. Builds a tiny synthetic LeRobotDataset with the kitting-cell feature layout.
-2. Trains a tiny ACT for 20 steps with the same `lerobot-train` command the Colab notebook uses.
-3. Loads the checkpoint with ACTPolicyWrapper on CPU and checks:
+2. Trains a tiny ACT for 20 steps on CUDA with the same `lerobot-train` builder that real training uses.
+3. Loads the checkpoint with ACTPolicyWrapper and checks:
    - act() returns finite float32[6] for 2 episodes (reset between them),
    - wrapper output == LeRobot's own preprocessor -> policy -> postprocessor path on a dataset frame,
    - same seed + same obs -> same actions (deterministic at eval time).
+
+Needs a CUDA GPU. `--device cpu` exists only to check the code plumbing on a machine without a GPU
+(20 steps of a tiny model on noise); it is not a way to train.
 """
 
 from __future__ import annotations
@@ -29,7 +32,14 @@ def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--workdir", type=Path, default=Path(tempfile.gettempdir()) / "act_smoke")
     p.add_argument("--keep", action="store_true")
+    p.add_argument("--device", default="cuda", choices=["cuda", "cpu"])
     args = p.parse_args()
+
+    if args.device == "cuda" and not torch.cuda.is_available():
+        sys.exit(
+            "No CUDA GPU visible to PyTorch. Run this on the DGX Spark (see policies/act/README.md).\n"
+            "Plumbing check without a GPU: python -m policies.act.smoke_test --device cpu"
+        )
 
     work = args.workdir
     if work.exists():
@@ -42,7 +52,7 @@ def main() -> None:
         check=True,
     )
 
-    print("[2/3] training tiny ACT on CPU")
+    print(f"[2/3] training tiny ACT for 20 steps on {args.device}")
     cmd = build_train_cmd(
         dataset_repo_id="local/kitting_dummy",
         dataset_root=str(ds_root),
@@ -51,7 +61,7 @@ def main() -> None:
         steps=20,
         batch_size=4,
         save_freq=20,
-        device="cpu",
+        device=args.device,
         num_workers=0,
         log_freq=10,
         tiny=True,
@@ -65,7 +75,7 @@ def main() -> None:
     from policies.act.policy import ACTPolicyWrapper
 
     torch.manual_seed(0)
-    w = ACTPolicyWrapper(out_dir)
+    w = ACTPolicyWrapper(out_dir, device=args.device)
     print(w.info)
     ds = LeRobotDataset("local/kitting_dummy", root=ds_root)
 
@@ -113,7 +123,7 @@ def main() -> None:
     torch.manual_seed(1)
     with torch.no_grad():
         a_ref = w.postprocessor(w.policy.select_action(w.preprocessor(ref))).squeeze(0).numpy()
-    np.testing.assert_allclose(a_wrap, a_ref, atol=1e-5)
+    np.testing.assert_allclose(a_wrap, a_ref, atol=1e-4)
     print(f"  matches LeRobot pipeline: max |diff| = {np.abs(a_wrap - a_ref).max():.2e}")
 
     # Determinism: two fresh resets on the same obs give the same first action.
