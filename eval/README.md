@@ -10,7 +10,7 @@ python -m eval.run --policy coded
 python -m pytest eval/tests -q
 ```
 
-Useful flags: `--episodes 50` (default), `--conditions nominal distractor`, `--long-run-minutes 30` (0 skips),
+Useful flags: `--split dev|hard|heldout`, `--episodes 50` (default), `--conditions nominal distractor`, `--long-run-minutes 30` (0 skips),
 `--latency-steps K` (delay actions K control steps to match hardware), `--videos N` (N successes + N failures),
 `--workers 4` (parallel episodes), `--max-episode-seconds 60`.
 
@@ -37,7 +37,23 @@ Failure labels, in priority order for the primary label:
 Long run: a **stall** is no new correct placement for `--stall-seconds` (30); it counts as an operator intervention and the parts respawn.
 A **recovery** is a drop or missed grasp whose part the policy later seats on its own. Mean parts between failures = parts placed / (failure events + stalls).
 
-Seeds are `base + 10000 * condition_index + episode`, identical for every policy, so cells are paired across policies.
+## Splits and seeds (`eval/splits.py`, frozen)
+
+| range | used by |
+|---|---|
+| `0 – 999,999` | training only: expert demos, DAgger rollouts, validation, tuning |
+| `1,000,000 + 10,000·i + ep` | **dev** split: the 5 env conditions (`nominal`, `new_positions`, `distractor`, `lighting_camera`, `tray_offset`) |
+| `1,500,000 + 10,000·i + ep` | **hard** split: env's `clutter`, `part_variants`, `sensor_noise` (tunable like dev) |
+| `2,000,000 + 10,000·i + ep` | **heldout** split: 7 stress conditions nobody tunes against |
+| `3,000,000` | the 30-minute long run |
+
+Before running, eval refuses any seed in the training range or listed in a `datasets/*/generation_log.json`
+(override the files with `--dataset-log`). Seeds are identical for every policy, so cells are paired.
+
+The heldout split (`python -m eval.run --policy X --split heldout`) is frozen: `depth_noise`, `same_color_distractor`,
+`touching_parts`, `lying_cylinder`, `size_variation`, `color_shift`, `tray_rotated`. Run it once per frozen policy and
+report it next to dev. Never tune against it. Its results go to `*_heldout.csv` / `*_heldout.png` (hard: `*_hard.*`). Pixel policies also get `obs["overhead_depth"]`, where `depth_noise` acts. Editing the split
+fails `eval/tests/test_splits.py` on purpose. env/ implements the conditions; until it does, eval says which one is missing.
 Videos replay the chosen seeds and warn if the replay outcome differs (a determinism check).
 
 ## Outputs

@@ -104,7 +104,7 @@ def test_held_at_end_is_timeout():
 
 
 def test_end_to_end_stub_is_deterministic(tmp_path):
-    args = ["--policy", "expert", "--stub", "--episodes", "3", "--conditions", "nominal", "distractor",
+    args = ["--policy", "expert", "--stub", "--episodes", "3", "--conditions", "nominal", "distractor", "--dataset-log",
             "--long-run-minutes", "1", "--videos", "1"]
     main(args + ["--out", str(tmp_path / "a")])
     main(args + ["--out", str(tmp_path / "b")])
