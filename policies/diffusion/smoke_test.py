@@ -1,10 +1,13 @@
-"""End-to-end CPU smoke test for policies/diffusion/ (no GPU, no downloads, about a minute).
+"""End-to-end software check for policies/diffusion/ (no downloads, under a minute). Not a training run.
 
     python -m policies.diffusion.smoke_test
 
+Runs on the GPU when there is one (the DGX Spark); falls back to CPU only so the code can be checked on
+machines without a GPU. Real training is train_spark.py, GPU only.
+
 1. Builds a tiny synthetic LeRobotDataset with the kitting-cell feature layout (docs/STATUS.md).
-2. Trains a tiny Diffusion Policy for 20 steps with the same `lerobot-train` command the Colab notebook uses.
-3. Loads the checkpoint with DiffusionPolicyWrapper on CPU and checks:
+2. Runs 20 lerobot-train steps of a tiny model through the same command builder train_spark.py uses.
+3. Loads the checkpoint with DiffusionPolicyWrapper and checks:
    - act() returns finite float32[6] over 2 episodes, both obs layouts, with a respawn mid-episode,
    - a new chunk is sampled exactly every n_action_steps steps,
    - wrapper output == LeRobot's own preprocessor -> policy -> postprocessor path given the same noise,
@@ -43,7 +46,8 @@ def main() -> None:
         [sys.executable, "-m", "policies.diffusion.make_dummy_dataset", "--root", str(ds_root)], check=True
     )
 
-    print("[2/3] training tiny Diffusion Policy on CPU")
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    print(f"[2/3] 20 lerobot-train steps of a tiny model on {device} (pipeline check, not training)")
     cmd = build_train_cmd(
         dataset_repo_id="local/kitting_dummy",
         dataset_root=str(ds_root),
@@ -53,9 +57,9 @@ def main() -> None:
         batch_size=4,
         save_freq=20,
         log_freq=10,
-        device="cpu",
+        device=device,
         num_workers=0,
-        use_amp=False,
+        use_amp=device == "cuda",
         tiny=True,
     )
     print(" ".join(cmd))

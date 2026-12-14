@@ -1,9 +1,9 @@
 """Single source of truth for the Diffusion Policy `lerobot-train` command (LeRobot 0.7.1).
 
-The Colab notebook and the CPU smoke test both build their command here, so the flags verified
-locally are the flags that run on Colab.
+train_spark.py (the real training run, on the DGX Spark GPU), the smoke test and the latency benchmark all
+build their command here, so the flags the smoke test checks are the flags that train.
 
-    python -m policies.diffusion.train_cmd --dataset-root /content/datasets/kitting_expert_v0 --output-dir /content/out
+    python -m policies.diffusion.train_cmd --dataset-root ~/kitting-cell/datasets/kitting_expert_v0 --output-dir ~/kitting-cell/runs/x
 
 prints the full command. Flags checked with `lerobot-train --policy.type=diffusion --help` on 0.7.1.
 
@@ -17,8 +17,9 @@ Choices for the kitting cell (30 Hz control, two 240x320 cameras):
   - noise_scheduler_type=DDIM, 100 train timesteps, 10 inference steps. The training loss is identical
     to DDPM's; only sampling differs. 10 DDIM steps instead of 100 DDPM steps is what makes CPU
     inference feasible (see README latency table). The wrapper can change num_inference_steps at load.
-  - down_dims=[256,512,1024] (original paper) instead of LeRobot's [512,1024,2048]: ~8x cheaper CPU inference.
-  - use_amp=true on GPU (diffusion's U-Net is large; AMP roughly halves step time on T4/A100).
+  - down_dims=[512,1024,2048] (LeRobot default, 278M params). The Spark has the GPU and 128 GB to train and run it.
+    "[256,512,1024]" (the original paper's U-Net, 89M) is the cheaper variant for a speed-vs-accuracy comparison.
+  - batch 64 (the paper's), use_amp=true (mixed precision on the GPU).
 """
 
 from __future__ import annotations
@@ -26,20 +27,19 @@ from __future__ import annotations
 import argparse
 import shlex
 
-DEFAULT_STEPS = 60_000
-DEFAULT_BATCH = 32
+DEFAULT_STEPS = 100_000
+DEFAULT_BATCH = 64
 
 HORIZON = 64
 N_ACTION_STEPS = 32
 N_OBS_STEPS = 2
 CROP_SHAPE = (216, 288)
 NUM_INFERENCE_STEPS = 10
-# U-Net widths. The original paper's [256,512,1024] is ~8x faster on CPU than LeRobot's default [512,1024,2048]
-# (279 ms vs 2152 ms per chunk, see README), so it is the default here. Pass down_dims="[512,1024,2048]" for LeRobot's.
-DOWN_DIMS = "[256,512,1024]"
+DOWN_DIMS = "[512,1024,2048]"         # LeRobot default
+DOWN_DIMS_SMALL = "[256,512,1024]"    # original paper; ~8x cheaper inference
 
 TINY_POLICY = {
-    # Only for CPU smoke tests: no ImageNet download, very small U-Net, short horizon.
+    # Only for the smoke test (a software check, not training): no ImageNet download, very small U-Net.
     "policy.pretrained_backbone_weights": "null",
     "policy.down_dims": "[32,64]",
     "policy.diffusion_step_embed_dim": "32",
@@ -63,7 +63,7 @@ def build_train_cmd(
     save_freq: int = 10_000,
     log_freq: int = 200,
     device: str = "cuda",
-    num_workers: int = 4,
+    num_workers: int = 8,
     seed: int = 1000,
     horizon: int = HORIZON,
     n_action_steps: int = N_ACTION_STEPS,

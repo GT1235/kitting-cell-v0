@@ -22,9 +22,9 @@ wrapper looks for key_map[feature], then the full name, then the short name, the
 Images must be uint8 HxWx3 at the training size (240x320). They are converted like LeRobot's own eval path
 (CHW float32 in [0, 1]); the checkpoint's saved processors then normalize them.
 
-CPU smoke / latency check on a checkpoint:
+Smoke / latency check on a checkpoint (GPU if there is one, e.g. on the DGX Spark):
 
-    python -m policies.diffusion.policy --checkpoint <dir> --steps 96
+    python -m policies.diffusion.policy --checkpoint <dir> --steps 96 [--device cuda|cpu]
 """
 
 from __future__ import annotations
@@ -60,7 +60,7 @@ class DiffusionPolicyWrapper:
 
     Args:
         checkpoint: training output_dir, checkpoints/<step>, or pretrained_model dir.
-        device: "cpu" by default (the eval laptop has no GPU).
+        device: "auto" (default) = "cuda" if available (DGX Spark), else "cpu".
         key_map: optional {policy_feature_name: obs_key} overrides.
         n_action_steps: actions executed per chunk (1 .. horizon - n_obs_steps + 1). None keeps the trained value.
             Smaller = more reactive, but more chunk inferences per second.
@@ -72,7 +72,7 @@ class DiffusionPolicyWrapper:
     def __init__(
         self,
         checkpoint: str | Path,
-        device: str = "cpu",
+        device: str = "auto",
         key_map: Mapping[str, str] | None = None,
         n_action_steps: int | None = None,
         num_inference_steps: int | None = None,
@@ -83,6 +83,8 @@ class DiffusionPolicyWrapper:
         from lerobot.policies.diffusion.modeling_diffusion import DiffusionPolicy
 
         self.checkpoint_dir = resolve_checkpoint_dir(checkpoint)
+        if device == "auto":
+            device = "cuda" if torch.cuda.is_available() else "cpu"
         self.device = torch.device(device)
         self.key_map = dict(key_map or {})
 
@@ -244,8 +246,9 @@ def time_steps(wrapper: DiffusionPolicyWrapper, steps: int, seed: int = 0) -> np
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description="CPU smoke test + latency for a Diffusion Policy checkpoint")
+    p = argparse.ArgumentParser(description="Smoke test + latency for a Diffusion Policy checkpoint")
     p.add_argument("--checkpoint", required=True)
+    p.add_argument("--device", default="auto", help="auto | cuda | cpu")
     p.add_argument("--steps", type=int, default=96)
     p.add_argument("--n-action-steps", type=int, default=None)
     p.add_argument("--num-inference-steps", type=int, default=None)
@@ -255,6 +258,7 @@ def main() -> None:
 
     w = DiffusionPolicyWrapper(
         args.checkpoint,
+        device=args.device,
         n_action_steps=args.n_action_steps,
         num_inference_steps=args.num_inference_steps,
         noise_scheduler=args.noise_scheduler,
