@@ -125,7 +125,32 @@ class ScriptedExpert:
     def _natural_yaw(self, xy) -> float:
         return float(np.arctan2(xy[1], xy[0]) + np.pi / 2)
 
+    def _grasp_meta(self, i: int):
+        return self.env.part_types[i].grasp
+
+    def _grasp_centre(self, i: int, pos) -> np.ndarray:
+        g = self._grasp_meta(i)
+        if g is None:
+            return pos[:2]
+        _, R = self._part_pose(i)
+        return pos[:2] + R[:2, :2] @ np.array(g["offset"])
+
     def _grasp_yaw(self, i: int, pos) -> float:
+        g = self._grasp_meta(i)
+        if g is not None:
+            # industrial parts: close along the part axis given by the grasp metadata, modulo its symmetry
+            nat = self._natural_yaw(pos[:2])
+            _, R = self._part_pose(i)
+            if g["close_axis"] == "any":
+                base, step, n = nat, np.pi / 6, 12
+            else:
+                ax = R[:, 0] if g["close_axis"] == "x" else R[:, 1]
+                base = float(np.arctan2(ax[1], ax[0]))
+                step = np.radians(g["sym_deg"])
+                n = int(round(2 * np.pi / step))
+            cands = [base + k * step for k in range(n)]
+            return self._pick_yaw(np.array([pos[0], pos[1], HOVER_Z]), cands, prefer=nat,
+                                  extra_cost=self._clearance_cost_fn(i, pos))
         """Closing-axis yaw: for boxes, perpendicular to a face; any for cylinders. Among the 4 options, pick
         one the IK can reach (wrist_roll has limits) with the least wrist roll travel."""
         nat = self._natural_yaw(pos[:2])
@@ -140,6 +165,10 @@ class ScriptedExpert:
             ax = R[:, 0] if abs(R[2, 0]) < 0.7 else R[:, 1]
             base = np.arctan2(ax[1], ax[0])
         cands = [base + k * np.pi / 2 for k in range(4)]
+        return self._pick_yaw(np.array([pos[0], pos[1], HOVER_Z]), cands, prefer=nat,
+                              extra_cost=self._clearance_cost_fn(i, pos))
+
+    def _clearance_cost_fn(self, i: int, pos):
         others = [self._part_pose(j)[0][:2] for j in range(len(self.env.part_names))
                   if j != i and self.env.data.xpos[self.env.part_body[j]][2] > -0.1]
 
@@ -149,8 +178,7 @@ class ScriptedExpert:
             pts = [pos[:2] + z * d for d in (0.02, 0.035, 0.045)] + [pos[:2] - z * 0.02]
             dmin = min((np.linalg.norm(p - o) for p in pts for o in others), default=1.0)
             return 1000.0 * max(0.0, 0.04 - dmin)   # dominates wrist-roll travel (see WHAT_BROKE)
-
-        return self._pick_yaw(np.array([pos[0], pos[1], HOVER_Z]), cands, prefer=nat, extra_cost=clearance_cost)
+        return clearance_cost
 
     def _pick_yaw(self, pos, cands, prefer=None, extra_cost=None) -> float:
         best, best_cost = cands[0], np.inf
@@ -236,7 +264,9 @@ class ScriptedExpert:
         yaw = self._grasp_yaw(i, pos)
         z_axis = np.array([np.cos(yaw), np.sin(yaw), 0.0])
         # put the fixed pad 2 mm off the part's near face so closing pushes the part onto the fixed pad
-        grasp_xy = pos[:2] - z_axis[:2] * (self._half_width(i) + 0.002 + FIXED_FACE)
+        g = self._grasp_meta(i)
+        half_w = g["width"] / 2 if g is not None else self._half_width(i)
+        grasp_xy = self._grasp_centre(i, pos) - z_axis[:2] * (half_w + 0.002 + FIXED_FACE)
         noise = self.rng.normal(0, self.noise, 2) if self.noise > 0 else np.zeros(2)
         self.sabotage = None
         if self.recovery_prob > 0 and self.rng.random() < self.recovery_prob:
@@ -246,6 +276,9 @@ class ScriptedExpert:
         top = pos[2] + self._vertical_half_extent(i)
         depth = min(GRIP_DEPTH, 0.6 * 2 * self._vertical_half_extent(i))
         grasp_z = max(top + PAD_BELOW_TCP - depth, PAD_BELOW_TCP + 0.003)
+        if g is not None:   # metadata parts: pads at pad_z above the surface the part rests on
+            surface = pos[2] - g.get("rest_z", self.env.part_half_height(i))
+            grasp_z = max(surface, S.TABLE_TOP_Z) + g["pad_z"] + PAD_BELOW_TCP
         hover = np.array([gxy[0], gxy[1], HOVER_Z])
         self.plan = [
             self._seg(pos=hover, grip=GRIP_OPEN, speed=SPEED_FAST, yaw=yaw),
@@ -267,11 +300,21 @@ class ScriptedExpert:
         tcp, R = self._tcp()
         ppos, _ = self._part_pose(self.active_part)
         off_local = R.T @ (ppos - tcp)
+        g = self._grasp_meta(self.active_part)
         if self.place_yaw is None:
             slot = e.slot_positions[self.target_slot]
-            # align box faces with the tray grid: closing yaw = tray yaw + a multiple of pi/2
-            self.place_yaw = self._pick_yaw(np.array([slot[0], slot[1], CARRY_Z]),
-                                            [e.tray_yaw + k * np.pi / 2 for k in range(-2, 3)])
+            if g is not None and g["sym_deg"]:
+                # fitted pocket: the part's x axis must end at tray_yaw + pocket_yaw (mod its symmetry); the
+                # in-hand part yaw relative to the TCP is measured now and kept fixed
+                _, pR = self._part_pose(self.active_part)
+                d_yaw = float(np.arctan2(pR[1, 0], pR[0, 0])) - self._tcp_yaw(R)
+                step = np.radians(g["sym_deg"])
+                want = e.tray_yaw + g["pocket_yaw"]
+                cands = [want + k * step - d_yaw for k in range(-int(round(2 * np.pi / step)), int(round(2 * np.pi / step)) + 1)]
+            else:
+                # align box faces with the tray grid: closing yaw = tray yaw + a multiple of pi/2
+                cands = [e.tray_yaw + k * np.pi / 2 for k in range(-2, 3)]
+            self.place_yaw = self._pick_yaw(np.array([slot[0], slot[1], CARRY_Z]), cands)
         yaw = self.place_yaw
         Rt = topdown_rotation(yaw)
         slot = e.slot_positions[self.target_slot]
@@ -280,7 +323,10 @@ class ScriptedExpert:
         if z_mode == "carry":
             target_part[2] = CARRY_Z + off_world[2]
         else:
-            target_part[2] = slot[2] + e.part_half_height(self.active_part) + 0.003
+            if g is not None and "rest_z" in g:
+                target_part[2] = slot[2] + g["rest_z"] + 0.001      # release ~1 mm above rest (bolt rolls)
+            else:
+                target_part[2] = slot[2] + e.part_half_height(self.active_part) + 0.003
         return target_part - off_world, yaw
 
     # ------------------------------------------------------------------ execution
@@ -308,7 +354,10 @@ class ScriptedExpert:
             elif kind == "release" or seg.get("speed", 1) == 0.0:
                 # hold the commanded arm pose, only move the gripper
                 self.grip_cmd = self._approach(self.grip_cmd, seg["grip"], 0.12)
-                reached = abs(self.grip_cmd - seg["grip"]) < 1e-6
+                # wait until the real jaw has actually opened (it lags the command), else the retreat drags the part
+                e = self.env
+                jaw = float(e.data.qpos[e.joint_qadr[5]])
+                reached = abs(self.grip_cmd - seg["grip"]) < 1e-6 and (jaw > seg["grip"] - 0.06 or seg["elapsed"] > 45)
                 return self._finish_step(seg, reached)
             elif kind == "retreat":
                 if seg["elapsed"] == 1:

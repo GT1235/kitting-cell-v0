@@ -102,6 +102,16 @@ Every real problem hit while building Kitting Cell v0, and how it was fixed. New
   10–40 mm above the table, which rejects the 4.5 mm high markers.
 - Verified by: `python -m policies.coded.check_perception` (0 missed parts on nominal / distractor / tray_offset).
 
+### Expert dragged parts out of fitted pockets on release  (2026-12-14, expert, industrial parts)
+- Symptom: the bolt was seated at release, then got pulled 6 mm sideways and lifted as the arm retreated.
+- Cause: the retreat started when the gripper *command* reached open. The real jaw lags, so the pads
+  still held the part.
+- Fix: the release segment waits until the measured jaw angle is within 0.06 rad of the command (1.5 s cap). The
+  expert also reads `PartType.grasp` (close axis + symmetry, grasp offset, pad height, rest height,
+  pocket yaw mod symmetry, rotated by the tray yaw).
+- Verified by: industrial nominal 28/30 (was 12/20 before the metadata, 18/20 before the jaw wait); blocks 30/30.
+  The remaining failures are the coupler tipping onto its side.
+
 ### Recovery demos labelled the injected mistake as the expert's action  (2026-12-14, expert, found by critic)
 - Symptom: in recovery episodes the deliberate 2 cm offset grasp and mid-carry drop were planned by the expert,
   so the recorded actions taught the mistake itself. Waypoint noise had the same problem.
