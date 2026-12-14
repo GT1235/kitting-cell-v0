@@ -17,7 +17,10 @@ from env import scene as S
 CONDITIONS = ["nominal", "new_positions", "distractor", "lighting_camera", "tray_offset"]
 # Harder, still seeded, conditions (added so the comparison separates policies; not in the original spec):
 HARD_CONDITIONS = ["clutter", "part_variants", "sensor_noise"]
-ALL_CONDITIONS = CONDITIONS + HARD_CONDITIONS
+# Held-out stress conditions, defined by eval/splits.py (frozen; nobody tunes against them):
+HELDOUT_CONDITIONS = ["depth_noise", "same_color_distractor", "touching_parts", "lying_cylinder", "size_variation",
+                      "color_shift", "tray_rotated"]
+ALL_CONDITIONS = CONDITIONS + HARD_CONDITIONS + HELDOUT_CONDITIONS
 CONTROL_HZ = 30
 SUBSTEPS = 20                       # physics at 600 Hz -> 20 substeps per 30 Hz control step
 TIMESTEP = 1.0 / (CONTROL_HZ * SUBSTEPS)
@@ -69,6 +72,8 @@ class KittingEnv(gym.Env):
 
         # nominal values for randomisation knobs
         self._nom_tray_pos = m.body_pos[self.tray_body].copy()
+        self._nom_tray_quat = m.body_quat[self.tray_body].copy()
+        self._nom_geom_type = m.geom_type.copy()
         self._nom_light_pos = m.light_pos.copy()
         self._nom_light_dir = m.light_dir.copy()
         self._nom_light_diffuse = m.light_diffuse.copy()
@@ -102,14 +107,30 @@ class KittingEnv(gym.Env):
         self._target_count = len(S.PART_TYPES)
 
     # ------------------------------------------------------------------ helpers
+    def _scale_part(self, i: int, k: float):
+        m = self.model
+        g, b = self.part_geom[i], self.part_body[i]
+        box = self.part_shape(i) == "box"
+        lim = 0.0145 if box else 0.0135       # stay graspable
+        k = min(k, lim / max(m.geom_size[g][:2] if box else m.geom_size[g][:1]))
+        m.geom_size[g] *= k
+        m.geom_rbound[g] *= k
+        m.geom_aabb[g][3:] *= k
+        m.body_mass[b] *= k ** 3
+        m.body_inertia[b] *= k ** 5
+
     def part_size(self, i: int) -> np.ndarray:
         """Current MuJoCo half-sizes of part i (box: hx,hy,hz; cylinder: r, half-height, 0). Varies per episode
         under `part_variants`; equals PartType.size otherwise."""
         return self.model.geom_size[self.part_geom[i]].copy()
 
+    def part_shape(self, i: int) -> str:
+        """"box" or "cylinder" (current geom type; the same-colour distractor changes shape per episode)."""
+        return "box" if self.model.geom_type[self.part_geom[i]] == mujoco.mjtGeom.mjGEOM_BOX else "cylinder"
+
     def part_half_height(self, i: int) -> float:
         sz = self.part_size(i)
-        return float(sz[2] if self.part_types[i].geom == "box" else sz[1])
+        return float(sz[2] if self.part_shape(i) == "box" else sz[1])
 
     def _is_descendant(self, b: int, root: int) -> bool:
         while b > 0:
@@ -120,11 +141,20 @@ class KittingEnv(gym.Env):
 
     @property
     def slot_positions(self) -> np.ndarray:
-        """(6, 3) world positions of slot floor centres (accounts for tray offset)."""
+        """(6, 3) world positions of slot floor centres (accounts for tray offset and rotation)."""
         tray = self.model.body_pos[self.tray_body]
-        off = S.slot_offsets()
+        off = S.slot_offsets() @ self._tray_R2().T
         z = tray[2] + S.TRAY_FLOOR_T
         return np.column_stack([tray[0] + off[:, 0], tray[1] + off[:, 1], np.full(len(off), z)])
+
+    @property
+    def tray_yaw(self) -> float:
+        q = self.model.body_quat[self.tray_body]
+        return float(2 * np.arctan2(q[3], q[0]))
+
+    def _tray_R2(self) -> np.ndarray:
+        c, s_ = np.cos(self.tray_yaw), np.sin(self.tray_yaw)
+        return np.array([[c, -s_], [s_, c]])
 
     def _set_part_pose(self, i: int, pos, yaw: float = 0.0):
         a = self.part_qadr[i]
@@ -137,6 +167,9 @@ class KittingEnv(gym.Env):
         c, h = S.SOURCE_CENTER, S.SOURCE_HALF
         if clutter:   # parts clustered and nearly touching (centres 3.0-3.6 cm apart)
             h = np.array([0.025, 0.025])
+        touching = self.condition == "touching_parts"
+        if touching:  # parts touching or nearly touching
+            h = np.array([0.02, 0.02])
         for _attempt in range(500):          # restart the whole set if greedy placement gets stuck
             pts: list[np.ndarray] = []
             for _ in range(200):
@@ -154,6 +187,8 @@ class KittingEnv(gym.Env):
                 sep = MIN_PART_SEP if n <= self._target_count else 0.05
                 if clutter:
                     sep = 0.030
+                if touching:
+                    sep = 0.025
                 if all(np.linalg.norm(p - q) > sep for q in list(pts) + list(avoid)):
                     pts.append(p)
             if len(pts) == n:
@@ -164,6 +199,8 @@ class KittingEnv(gym.Env):
     def _apply_condition(self):
         m, rng = self.model, self.rng
         m.body_pos[self.tray_body] = self._nom_tray_pos
+        m.body_quat[self.tray_body] = self._nom_tray_quat
+        m.geom_type[:] = self._nom_geom_type
         m.light_pos[:] = self._nom_light_pos
         m.light_dir[:] = self._nom_light_dir
         m.light_diffuse[:] = self._nom_light_diffuse
@@ -175,8 +212,39 @@ class KittingEnv(gym.Env):
         m.geom_rgba[:] = self._nom_geom_rgba
         m.body_mass[:] = self._nom_body_mass
         m.body_inertia[:] = self._nom_body_inertia
-        self.distractor_active = self.condition == "distractor"
+        self.distractor_active = self.condition in ("distractor", "same_color_distractor")
 
+        if self.condition == "tray_rotated":
+            ang = rng.uniform(0, 2 * np.pi)
+            m.body_pos[self.tray_body][:2] += rng.uniform(0.005, 0.02) * np.array([np.cos(ang), np.sin(ang)])
+            yaw = rng.uniform(-np.deg2rad(15), np.deg2rad(15))
+            m.body_quat[self.tray_body] = [np.cos(yaw / 2), 0, 0, np.sin(yaw / 2)]
+        if self.condition == "size_variation":
+            for i in range(len(self.part_names)):
+                self._scale_part(i, rng.uniform(0.8, 1.2))
+        if self.condition == "color_shift":
+            import colorsys
+            for i in range(self._target_count):
+                g = self.part_geom[i]
+                h, l_, sat = colorsys.rgb_to_hls(*m.geom_rgba[g][:3])
+                h = (h + rng.choice([-1, 1]) * rng.uniform(0.04, 0.09)) % 1.0
+                l_ = np.clip(l_ * rng.uniform(0.7, 1.3), 0.1, 0.8)
+                sat = np.clip(sat * rng.uniform(0.6, 1.0), 0, 1)
+                m.geom_rgba[g][:3] = colorsys.hls_to_rgb(h, l_, sat)
+        if self.condition == "same_color_distractor":
+            # distractor with a target's colour but a different shape (no slot for it)
+            t = int(rng.integers(self._target_count))
+            g = self.part_geom[self._target_count]
+            m.geom_rgba[g] = m.geom_rgba[self.part_geom[t]]
+            if self.part_types[t].geom == "box":       # copy a box colour -> short wide disc
+                m.geom_type[g] = mujoco.mjtGeom.mjGEOM_CYLINDER
+                m.geom_size[g] = [0.013, 0.008, 0]
+            else:                                      # copy the cylinder colour -> flat rectangular block
+                m.geom_type[g] = mujoco.mjtGeom.mjGEOM_BOX
+                m.geom_size[g] = [0.016, 0.009, 0.008]
+            m.geom_rbound[g] = float(np.linalg.norm(m.geom_size[g]))
+            m.geom_aabb[g][3:] = m.geom_size[g] if m.geom_type[g] == mujoco.mjtGeom.mjGEOM_BOX else \
+                [m.geom_size[g][0], m.geom_size[g][0], m.geom_size[g][1]]
         if self.condition == "part_variants":
             # unfamiliar part variants: each target part scaled 0.85-1.15x (width capped to fit the gripper),
             # colour shifted within its colour family, mass scaled with volume
@@ -215,7 +283,7 @@ class KittingEnv(gym.Env):
     def _place_parts(self):
         n = self._target_count + (1 if self.distractor_active else 0)
         pts = self._sample_source_positions(n, widened=self.condition == "new_positions",
-                                            clutter=self.condition == "clutter")
+                                            clutter=self.condition in ("clutter", "touching_parts"))
         for i in range(len(self.part_names)):
             if i < self._target_count or (i == self._target_count and self.distractor_active):
                 p = pts[i]
@@ -224,6 +292,16 @@ class KittingEnv(gym.Env):
                                     yaw=self.rng.uniform(-np.pi, np.pi))
             else:
                 self._set_part_pose(i, S.PARK_POS + np.array([0.1 * i, 0, 0]))
+        if self.condition == "lying_cylinder":
+            i = next(j for j in range(self._target_count) if self.part_shape(j) == "cylinder")
+            p, yaw = pts[i], self.rng.uniform(-np.pi, np.pi)
+            a = self.part_qadr[i]
+            r = self.part_size(i)[0]
+            # rotate 90 deg about the horizontal axis at `yaw`: cylinder axis lies flat on the table
+            q_tilt = np.zeros(4)
+            mujoco.mju_axisAngle2Quat(q_tilt, np.array([np.cos(yaw), np.sin(yaw), 0.0]), np.pi / 2)
+            self.data.qpos[a:a + 3] = [p[0], p[1], S.TABLE_TOP_Z + r + 0.0005]
+            self.data.qpos[a + 3:a + 7] = q_tilt
 
     # ------------------------------------------------------------------ gym API
     def reset(self, *, seed: int | None = None, options: dict | None = None):
@@ -315,7 +393,23 @@ class KittingEnv(gym.Env):
                 obs["overhead_depth"] = np.zeros((H, W), np.float32)
         if self.condition == "sensor_noise":
             obs = self._add_sensor_noise(obs)
+        if self.condition == "depth_noise" and self.render_cameras and "overhead_depth" in obs:
+            obs["overhead_depth"] = self._structured_depth_noise(obs["overhead_depth"], obs["overhead"])
         return obs
+
+    def _structured_depth_noise(self, d: np.ndarray, rgb: np.ndarray) -> np.ndarray:
+        """Held-out `depth_noise`: realistic structured-light/ToF artefacts. Noise sigma grows with range
+        (1 mm at 0.3 m -> ~4 mm at the table), holes along depth edges (60%), dropouts on dark surfaces (30%)."""
+        rng = self.rng
+        gy, gx = np.gradient(d)                 # edges from the clean depth
+        edges = np.hypot(gx, gy) > 0.004
+        d = d.copy()
+        sigma = 0.001 + 0.003 * np.clip((d - 0.3) / 0.12, 0, None) ** 2
+        d += rng.normal(0, 1, d.shape).astype(np.float32) * sigma.astype(np.float32)
+        dark = rgb.astype(np.float32).mean(axis=2) < 45
+        drop = (edges & (rng.random(d.shape) < 0.6)) | (dark & (rng.random(d.shape) < 0.3))
+        d[drop] = 0.0
+        return d
 
     def _add_sensor_noise(self, obs: dict) -> dict:
         """Seeded sensor noise: RGB gaussian (sigma 8/255) + per-frame gain jitter, depth gaussian (2 mm) with 1%
@@ -372,7 +466,7 @@ class KittingEnv(gym.Env):
         """Return (slot_index or None, seated) for part i."""
         p = self.data.xpos[self.part_body[i]]
         pt = self.part_types[i]
-        rel = slots[:, :2] - p[:2]
+        rel = (slots[:, :2] - p[:2]) @ self._tray_R2()      # in the tray frame
         k = int(np.argmin(np.linalg.norm(rel, axis=1)))
         inner = S.CELL_PITCH / 2 - S.WALL_T / 2
         in_cell = np.all(np.abs(rel[k]) < inner)
@@ -380,7 +474,7 @@ class KittingEnv(gym.Env):
         if not (in_cell and low):
             return None, False
         R = self.data.xmat[self.part_body[i]].reshape(3, 3)
-        if pt.geom == "cylinder":
+        if self.part_shape(i) == "cylinder":
             upright = abs(R[2, 2]) > 0.9
             half_z = self.part_size(i)[1]
         else:

@@ -31,6 +31,9 @@ frame = env.render()   # overhead RGB frame
   clutter = parts 3.0-3.6 cm apart in a tight cluster; part_variants = each part scaled 0.85-1.15x + colour shift
   (use `env.part_size(i)` / `env.part_half_height(i)`, not PartType.size); sensor_noise = RGB noise + gain jitter,
   depth noise 2 mm + 1% dropouts, joint encoder noise 0.003 rad.
+- `HELDOUT_CONDITIONS` (frozen in eval/splits.py, implemented in env/): depth_noise, same_color_distractor,
+  touching_parts, lying_cylinder, size_variation, color_shift, tray_rotated. `env.part_shape(i)` gives the current
+  shape and `env.tray_yaw` the tray rotation (slot positions and seating already account for it).
 - `make_env(..., overhead_depth=True)` adds `obs["overhead_depth"]`: float32 (H, W), metres along the optical axis.
   (nominal = training distribution; new_positions = part spawn region shifted/widened; distractor = extra
   non-target part on the table; lighting_camera = light + camera pose jitter; tray_offset = tray shifted).
@@ -53,8 +56,10 @@ frame = env.render()   # overhead RGB frame
 - `env.unwrapped.respawn_parts()` respawns the target parts in the source area without resetting the arm
   (for the 30-sim-minute long run). `env.unwrapped.model` / `.data` expose MuJoCo.
 
-### Seed ranges (disjoint)
-- eval: < 50,000 · expert demos: 100,000-999,999 (`expert.generate --start-id`, default 100,000) · DAgger: 1M-4M
+### Seed ranges (disjoint; eval/splits.py is the source of truth)
+- training (expert demos, DAgger rollouts, tuning): 0-999,999. Expert demos default to 100,000+
+  (`expert.generate --start-id`). DAgger must also stay below 1,000,000.
+- eval: dev 1,000,000+, heldout 2,000,000+, long run 3,000,000.
 
 ### Dataset (`expert/` writes, `policies/act/` + `dagger/` read)
 LeRobotDataset v3 (lerobot 0.7.1), fps 30, robot_type `so101_sim`:
