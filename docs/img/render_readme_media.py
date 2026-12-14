@@ -4,7 +4,7 @@
 
 Writes
 - expert_rollout.gif, scene_success.png: scripted expert, industrial part set, nominal, INDUSTRIAL_SEED
-  (a seed where the expert kits all three parts; it is not yet tuned for this set)
+  (the first seed; the expert kits this set 28/30 per expert/ commit 43d7509)
 - blocks_success.png: last frame of the expert on the coloured-block set (nominal, seed 0), the set the
   current results use
 - conditions.png: overhead camera at reset, industrial set, seed 3, one tile per dev condition
@@ -24,7 +24,7 @@ import numpy as np  # noqa: E402
 from PIL import Image, ImageDraw  # noqa: E402
 
 OUT = Path(__file__).resolve().parent
-INDUSTRIAL_SEED = 2
+INDUSTRIAL_SEED = 0
 
 
 def label(img, text):

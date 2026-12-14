@@ -11,8 +11,7 @@ intervals, parts per hour, failure types, and how long it runs unattended. Raw s
 <p align="center">
   <img src="docs/img/expert_rollout.gif" alt="Scripted expert kitting an M10 bolt, M16 nut and shaft coupler into fitted tray pockets, with overhead and wrist camera views" width="720"><br>
   <sub>The scripted expert (privileged sim state) kitting the industrial parts (M10 bolt, M16 nut, shaft coupler) into
-  fitted pockets, nominal condition, seed 2. The expert isn't tuned for this set yet: it fully kits about 12 of 20
-  episodes, and this is one that succeeds. Left: free viewer camera. Right: the two cameras policies actually see,
+  fitted pockets, nominal condition, seed 0. The expert kits this set in 28 of 30 episodes. Left: free viewer camera. Right: the two cameras policies actually see,
   fixed overhead and wrist, at 30 Hz. Rendered by <code>docs/img/render_readme_media.py</code>.</sub>
 </p>
 
@@ -22,8 +21,8 @@ intervals, parts per hour, failure types, and how long it runs unattended. Raw s
   conditions: 5 dev, 3 hard and 7 held-out.
 - **Industrial parts (new):** `part_set="industrial"` swaps the coloured blocks for real kitting hardware: an ISO M10×30
   bolt, an M16 nut and an 8 mm shaft coupler, with an M12 nut as a look-alike distractor and a tray with fitted
-  pockets. A reference pick-and-place seats each part 19–20/20. The scripted expert hasn't been adapted yet and
-  scores 12/20 on this set. All results below are still on the blocks.
+  pockets. A reference pick-and-place seats each part 19–20/20. The scripted expert now kits this set in 28 of 30
+  episodes (30/30 on the blocks). All results below are still on the blocks.
 - **Scripted expert (upper bound):** 100% on nominal and 88–100% on 14 of the 15 conditions, at about 800 parts/hour
   when nothing goes wrong. It scores 0% when the cylinder lies on its side, and the harness caught that.
   The 30-sim-minute long run gives 87 parts between failures.
