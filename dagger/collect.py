@@ -2,8 +2,11 @@
 
 - `collect_dagger`: the learned policy drives (with probability 1 - beta per step; beta = 0 is pure on-policy),
   every visited state is recorded with the RelabelingExpert's action as the label.
-- `collect_expert`: plain expert demos (the matched control), recorded the same way expert demos are: the
-  expert's clean action is the label, the executed action may carry injected noise.
+- `collect_expert`: plain expert demos (the matched control), made exactly like expert.generate makes the base
+  dataset: same per-demo noise/recovery recipe (`expert.generate.episode_plan`), clean action as the label,
+  15 tail frames after success, 30 s cap, failures dropped.
+
+Both stop TAIL_FRAMES after success, like the base demos.
 
 Both write straight into an EpisodeWriter and return one summary dict per episode.
 """
@@ -15,6 +18,7 @@ import numpy as np
 
 from env import make_env
 from expert import ScriptedExpert
+from expert.generate import TAIL_FRAMES, episode_plan
 from dagger.data import EpisodeWriter
 from dagger.relabel import RelabelingExpert
 
@@ -38,7 +42,7 @@ def collect_dagger(policy, writer: EpisodeWriter, episodes: int, condition: str 
         policy.reset(seed=seed)
         rl = RelabelingExpert(env)
         rl.reset(seed)
-        t0, n, n_expert, gaps, collisions = time.time(), 0, 0, [], 0
+        t0, n, n_expert, gaps, collisions, tail = time.time(), 0, 0, [], 0, None
         while True:
             label = rl.label(info)
             a_pol = np.asarray(policy.act(obs), dtype=np.float32)  # policy never sees info
@@ -49,7 +53,11 @@ def collect_dagger(policy, writer: EpisodeWriter, episodes: int, condition: str 
             n_expert += int(use_expert)
             obs, _, term, trunc, info = env.step(label if use_expert else a_pol)
             collisions += int(info["collision"])
-            if term or trunc or (max_frames is not None and n >= max_frames):
+            if term and tail is None:
+                tail = TAIL_FRAMES
+            if tail is not None:
+                tail -= 1
+            if (tail is not None and tail <= 0) or trunc or (max_frames is not None and n >= max_frames):
                 break
         writer.end_episode()
         rec = {"seed": seed, "frames": n, "success": bool(info["success"]), "parts_placed": info["parts_placed"],
@@ -66,13 +74,13 @@ def collect_dagger(policy, writer: EpisodeWriter, episodes: int, condition: str 
 
 
 def collect_expert(writer: EpisodeWriter, target_frames: int | None, target_episodes: int | None,
-                   condition: str = "nominal", seed_base: int = CONTROL_SEED_BASE, noise: float = 0.0,
-                   action_noise: float = 0.0, recovery_prob: float = 0.0, image_size=(240, 320),
-                   max_episode_seconds: float = 60.0, keep_failures: bool = False, log=print) -> list[dict]:
+                   condition: str = "nominal", seed_base: int = CONTROL_SEED_BASE, recovery_frac: float = 0.3,
+                   image_size=(240, 320), max_steps: int = 900, keep_failures: bool = False,
+                   log=print) -> list[dict]:
     """Plain expert demos until `target_frames` frames (last episode truncated to match exactly) or
     `target_episodes` episodes are written. Failed episodes are skipped unless keep_failures."""
     assert (target_frames is None) != (target_episodes is None)
-    env = _make_env(condition, image_size, max_episode_seconds)
+    env = _make_env(condition, image_size, max_steps / 30.0)
     out, k = [], 0
     while True:
         if target_frames is not None and writer.frames >= target_frames:
@@ -81,19 +89,28 @@ def collect_expert(writer: EpisodeWriter, target_frames: int | None, target_epis
             break
         seed = seed_base + k
         k += 1
+        plan = episode_plan(seed, recovery_frac)
         obs, info = env.reset(seed=seed)
-        ex = ScriptedExpert(env, noise=noise, action_noise=action_noise, recovery_prob=recovery_prob, seed=seed)
+        ex = ScriptedExpert(env, noise=plan["noise"], action_noise=plan["action_noise"],
+                            recovery_prob=plan["recovery_prob"])
         ex.reset(seed)
-        buf = []
-        while True:
+        buf, tail = [], None
+        for _ in range(max_steps):
             a = ex.act(obs, info)
             buf.append((obs, ex.last_clean_action.copy()))
             obs, _, term, trunc, info = env.step(a)
-            if term or trunc:
+            if term and tail is None:
+                tail = TAIL_FRAMES
+            if tail is not None:
+                tail -= 1
+                if tail <= 0:
+                    break
+            if trunc:
                 break
         ok = bool(info["success"])
         rec = {"seed": seed, "frames": len(buf), "success": ok, "parts_placed": info["parts_placed"],
-               "sim_time": info["sim_time"], "kept": ok or keep_failures, "recoveries": ex.recoveries}
+               "sim_time": info["sim_time"], "kept": ok or keep_failures, "kind": plan["kind"],
+               "recoveries": ex.recoveries}
         if rec["kept"]:
             if target_frames is not None:
                 buf = buf[: target_frames - writer.frames]

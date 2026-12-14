@@ -15,17 +15,17 @@ ROBOT_TYPE = "so101_sim"
 
 
 def build_features(height: int = 240, width: int = 320) -> dict:
-    feats = {f"observation.images.{c}": {"dtype": "video", "shape": (height, width, 3),
-                                         "names": ["height", "width", "channels"]} for c in CAMERAS}
-    feats["observation.state"] = {"dtype": "float32", "shape": (6,), "names": JOINT_NAMES}
-    feats["action"] = {"dtype": "float32", "shape": (6,), "names": JOINT_NAMES}
-    return feats
+    """Same features as expert.generate writes, so the datasets aggregate with the base."""
+    from expert.generate import features
+
+    return features(height, width)
 
 
 class EpisodeWriter:
     """Streams (obs, action) frames into a new LeRobotDataset at `root` (deleted first if it exists)."""
 
-    def __init__(self, root: Path, repo_id: str, image_size=(240, 320)):
+    def __init__(self, root: Path, repo_id: str, image_size=(240, 320), vcodec: str = "h264"):
+        from lerobot.configs.video import RGBEncoderConfig
         from lerobot.datasets import LeRobotDataset
 
         root = Path(root)
@@ -33,7 +33,8 @@ class EpisodeWriter:
             shutil.rmtree(root)
         self.root, self.repo_id = root, repo_id
         self.ds = LeRobotDataset.create(repo_id=repo_id, fps=FPS, features=build_features(*image_size),
-                                        root=root, robot_type=ROBOT_TYPE, use_videos=True)
+                                        root=root, robot_type=ROBOT_TYPE, use_videos=True,
+                                        rgb_encoder=RGBEncoderConfig(vcodec=vcodec))  # = expert.generate
         self.frames = 0
         self.episodes = 0
 

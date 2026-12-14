@@ -116,6 +116,9 @@ class RelabelingExpert:
             done = p["correct_slot"] and p["seated"]
             if resynced or moved or done or not p["on_table"]:
                 self.stats["replan_pick"] += 1
+                # a re-plan we force is not a real pick attempt: don't spend the expert's MAX_ATTEMPTS budget
+                if hasattr(x, "attempts") and x.attempts.get(i, 0) > 0:
+                    x.attempts[i] -= 1
                 x.plan = []
                 x.active_part = None
         elif resynced and x.plan and x.active_part is None and x.plan[0].get("kind") not in ("release", "retreat"):
@@ -136,9 +139,17 @@ class RelabelingExpert:
         x.active_part, x.target_slot, x.place_yaw, x.sabotage = i, slot, None, None
         x.grip_cmd = SE.GRIP_CLOSED
         lift_z = max(tcp[2], SE.CARRY_Z)
+        # Joint-space move to a pre-place pose above the slot (IK seeded from home). The Cartesian carry alone
+        # can get stuck when a bad policy left the arm in an odd configuration (e.g. part lifted to 30 cm).
+        sp = self.env.slot_positions[slot]
+        yaw = x._pick_yaw(np.array([sp[0], sp[1], SE.CARRY_Z]), [k * np.pi / 2 for k in range(-2, 3)])
+        q_pre, ok, _, _ = x.ik.solve(np.array([sp[0], sp[1], SE.CARRY_Z]), SE.topdown_rotation(yaw),
+                                     SE.HOME_QPOS, iters=200)
+        pre = [x._seg(joints=np.concatenate([q_pre[:5], [SE.GRIP_CLOSED]]), speed=1.0, need_hold=True)] if ok else []
         x.plan = [
             x._seg(pos=np.array([tcp[0], tcp[1], lift_z]), grip=SE.GRIP_CLOSED, speed=SE.SPEED_SLOW,
                    yaw=x._tcp_yaw(), need_hold=True, elapsed=4),
+            *pre,
             x._seg(kind="carry", grip=SE.GRIP_CLOSED, speed=SE.SPEED_FAST, need_hold=True),
             x._seg(kind="lower", grip=SE.GRIP_CLOSED, speed=SE.SPEED_SLOW, need_hold=True, hold=3),
             x._seg(kind="release", grip=SE.GRIP_RELEASE, hold=6),

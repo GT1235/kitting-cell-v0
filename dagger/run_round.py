@@ -52,9 +52,8 @@ def main() -> None:
     ap.add_argument("--max-episode-seconds", type=float, default=60.0)
     ap.add_argument("--max-frames-per-episode", type=int, default=None, help="tests only")
     ap.add_argument("--match", choices=["frames", "episodes"], default="frames")
-    ap.add_argument("--expert-noise", type=float, default=0.0, help="control demos: match expert.generate")
-    ap.add_argument("--expert-action-noise", type=float, default=0.0)
-    ap.add_argument("--expert-recovery-prob", type=float, default=0.0)
+    ap.add_argument("--recovery-frac", type=float, default=0.3,
+                    help="control demos: share of recovery episodes (= expert.generate default)")
     ap.add_argument("--train-steps", type=int, default=100_000, help="for the printed retrain commands")
     ap.add_argument("--runs-root", default="runs", help="for the printed retrain commands")
     ap.add_argument("--tiny-train-cmd", action="store_true", help="print tiny-model commands (code tests)")
@@ -84,8 +83,7 @@ def main() -> None:
     control_eps = collect_expert(
         wc, target_frames=n_frames if args.match == "frames" else None,
         target_episodes=n_eps if args.match == "episodes" else None, condition=args.condition,
-        noise=args.expert_noise, action_noise=args.expert_action_noise, recovery_prob=args.expert_recovery_prob,
-        max_episode_seconds=args.max_episode_seconds)
+        recovery_frac=args.recovery_frac)
     wc.finalize()
     print(f"  -> {wc.episodes} episodes, {wc.frames} frames")
 
@@ -108,9 +106,8 @@ def main() -> None:
         "dagger_new": {"episodes": n_eps, "frames": n_frames, "seed_base": DAGGER_SEED_BASE,
                        "policy_success": sum(e["success"] for e in dagger_eps), "per_episode": dagger_eps},
         "control_new": {"episodes": wc.episodes, "frames": wc.frames, "seed_base": CONTROL_SEED_BASE,
-                        "match": args.match, "expert_noise": args.expert_noise,
-                        "expert_action_noise": args.expert_action_noise,
-                        "expert_recovery_prob": args.expert_recovery_prob, "per_episode": control_eps},
+                        "match": args.match, "recipe": "expert.generate.episode_plan",
+                        "recovery_frac": args.recovery_frac, "per_episode": control_eps},
         "aggregated": {arm: {"path": str(out / f"{args.name}_{arm}"), "episodes": e, "frames": f}
                        for arm, (e, f) in counts.items()},
         "train_commands": {k: shlex.join(v) for k, v in cmds.items()},

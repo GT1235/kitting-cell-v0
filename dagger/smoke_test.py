@@ -4,7 +4,7 @@ DGX Spark GPU (see dagger/README.md).
 
     python -m dagger.smoke_test
 
-1. base dataset: 2 real expert demos (seeds 4_000_000+) written with the dagger/ writer
+1. base dataset: 2 real expert demos from `expert.generate` (seeds 4_000_000+), the same writer as the real base
 2. tiny ACT, 20 CPU steps, via the shared policies/act/train_cmd command
 3. python -m dagger.run_round on it: 2 short DAgger rollouts + matched control + aggregation
 4. reload both aggregated datasets with LeRobot and check counts, schema, and that frames decode
@@ -32,20 +32,16 @@ def main() -> None:
         shutil.rmtree(work)
     work.mkdir(parents=True)
 
-    from dagger.collect import collect_expert
-    from dagger.data import EpisodeWriter
-
-    print("[1/4] base dataset: 2 expert demos")
+    print("[1/4] base dataset: 2 expert demos via expert.generate")
     base = work / "base"
-    w = EpisodeWriter(base, "local/smoke_base")
-    collect_expert(w, target_frames=None, target_episodes=2, seed_base=4_000_000)
-    w.finalize()
+    subprocess.run([sys.executable, "-m", "expert.generate", "--num-demos", "2", "--workers", "1",
+                    "--root", str(base), "--start-id", "4000000"], check=True)
 
     print("[2/4] tiny ACT, 20 CPU steps (code test only)")
     from policies.act.train_cmd import build_train_cmd
 
     ckpt = work / "act_tiny"
-    cmd = build_train_cmd(dataset_repo_id="local/smoke_base", dataset_root=str(base), output_dir=str(ckpt),
+    cmd = build_train_cmd(dataset_repo_id="local/kitting_expert_v0", dataset_root=str(base), output_dir=str(ckpt),
                           job_name="dagger_smoke", steps=20, batch_size=4, save_freq=20, device="cpu",
                           num_workers=0, log_freq=10, tiny=True)
     subprocess.run(cmd, check=True)
@@ -53,7 +49,7 @@ def main() -> None:
     print("[3/4] dagger.run_round")
     out = work / "datasets"
     subprocess.run([sys.executable, "-m", "dagger.run_round", "--checkpoint", str(ckpt),
-                    "--base-dataset", str(base), "--base-repo-id", "local/smoke_base", "--out-root", str(out),
+                    "--base-dataset", str(base), "--base-repo-id", "local/kitting_expert_v0", "--out-root", str(out),
                     "--name", "smoke", "--episodes", "2", "--max-frames-per-episode", "90", "--device", "cpu",
                     "--tiny-train-cmd", "--train-steps", "20"], check=True)
 

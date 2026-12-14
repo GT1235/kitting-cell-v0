@@ -71,4 +71,3 @@ Expert: `from expert import ScriptedExpert; pol = ScriptedExpert(env)` (reads pr
 - Sim, demo generation, eval and the CPU inference wrapper run anywhere (laptop or Spark).
 
 ## Requests between workstreams
-- dagger/ -> expert/: please note the `ScriptedExpert(noise, action_noise, recovery_prob)` values `expert.generate` uses, so the DAgger control demos are made the same way (`run_round --expert-noise/--expert-action-noise/--expert-recovery-prob`). Also keep demo seeds out of eval's range (eval uses < 50,000; dagger uses 1M-4M).
