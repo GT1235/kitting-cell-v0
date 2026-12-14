@@ -61,7 +61,7 @@ flowchart LR
         EXP --> DS
     end
 
-    subgraph TRAIN["3 · Learned policies (Colab GPU)"]
+    subgraph TRAIN["3 · Learned policies (DGX Spark GPU)"]
         ACT["ACT"]
         DP["Diffusion Policy"]
         VLA["SmolVLA<br/>(fine-tuned VLA)"]
@@ -74,7 +74,7 @@ flowchart LR
 
     subgraph EVAL["5 · Same harness for everyone"]
         HARN["eval/<br/>50 seeded eps × 5 conditions<br/>same obs path, rate, latency"]
-        OUT["Wilson CIs · parts/hour<br/>failure taxonomy · 30-min long run<br/>data efficiency · CPU inference cost"]
+        OUT["Wilson CIs · parts/hour<br/>failure taxonomy · 30-min long run<br/>data efficiency · inference cost"]
         HARN --> OUT
     end
 
@@ -95,7 +95,7 @@ flowchart LR
 | 1 | **Simulation environment** | `env/` | SO-101 kitting scene, seeded Gymnasium env, IK, five conditions | ✅ smoke test passes |
 | 2 | **Scripted expert + demos** | `expert/` | IK/waypoint expert from true sim state; noisy and recovery demos saved as a LeRobotDataset | 🟡 expert runs, dataset generation in progress |
 | 3 | **Eval harness** | `eval/` | Conditions × policies, Wilson CIs, failure taxonomy, long run, videos | 🟡 built and tested on a stub env, waiting to be wired to `env/` |
-| 4 | **ACT** | `policies/act/` | Colab training notebook + CPU wrapper for eval | 🟡 notebook and wrapper done, waiting on the dataset |
+| 4 | **ACT** | `policies/act/` | ACT trained on the DGX Spark GPU, wrapper loads it for eval | 🟡 wrapper done, training moving from Colab to the Spark |
 | 5 | **Diffusion Policy** | `policies/diffusion/` | Same dataset, LeRobot's built-in Diffusion Policy | 🟡 in progress |
 | 6 | **SmolVLA** | `policies/smolvla/` | Fine-tuned pretrained VLA plus a demo-count sweep | 🟡 in progress |
 | 7 | **Coded baseline** | `policies/coded/` | Code-as-Policies / CoPa-style program: overhead colour segmentation + depth → part pose → IK → place | ⬜ not started |
@@ -142,7 +142,7 @@ Analysis across policies:
 
 - **Data efficiency:** success vs. number of demos for each learned method (SmolVLA sweep, ACT, Diffusion).
 - **Robustness:** which method breaks under which condition.
-- **Deployment cost:** inference latency on CPU, since stations run on modest compute.
+- **Deployment cost:** inference latency per policy, measured on the Spark GPU and on CPU, since stations may run on modest compute.
 - **DAgger vs. more demos:** at a matched data budget.
 
 ### Results
@@ -163,6 +163,12 @@ Plots (success rate with CIs, failure taxonomy, parts/hour, data-efficiency curv
 linked here.
 
 ---
+
+## Compute
+
+All training runs on an **NVIDIA DGX Spark** (GB10 Grace Blackwell GPU, 128 GB unified memory, ARM64). Nothing is
+trained on a CPU. Every learned policy here (ACT, Diffusion Policy, SmolVLA, ACT + DAgger) is chosen to fit and train
+on that one box. The laptop (Windows, no GPU) is only for editing code, running the sim and quick smoke tests.
 
 ## Quick start
 
@@ -187,7 +193,7 @@ Each module's README has its exact run command. The "done when" command for each
 |---|---|
 | `env/` | SO-101 kitting scene + seeded Gymnasium env |
 | `expert/` | Scripted IK/waypoint expert + LeRobotDataset demo generation |
-| `policies/act/` | ACT Colab training notebook + CPU policy wrapper |
+| `policies/act/` | ACT training (DGX Spark) + policy wrapper for eval |
 | `policies/diffusion/`, `policies/smolvla/` | Diffusion Policy and SmolVLA (in progress) |
 | `policies/coded/` | Non-learned perception → IK baseline |
 | `dagger/` | One DAgger round + matched control |
