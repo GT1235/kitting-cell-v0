@@ -3,10 +3,12 @@
 Seed ranges (disjoint by construction):
     [0, TRAIN_SEED_MAX]            training: expert demos, DAgger rollouts, validation, tuning
     dev split                      DEV_SEED_BASE + 10_000 * condition_index + episode
+    hard split                     HARD_SEED_BASE + 10_000 * condition_index + episode
     heldout split                  HELDOUT_SEED_BASE + 10_000 * condition_index + episode
     long run                       LONG_RUN_SEED
 
 dev      the five conditions everyone develops against (env/ CONDITIONS).
+hard     env/ HARD_CONDITIONS (clutter, part variants, sensor noise): harder, but tunable like dev.
 heldout  stress conditions frozen before any results exist, aimed at what breaks programs as much as
          what breaks learned policies (docs/CRITIQUE.md finding 3). Nobody tunes a policy, a config or
          the coded baseline while looking at heldout results; run it once per frozen policy and report
@@ -20,6 +22,7 @@ import json
 
 TRAIN_SEED_MAX = 999_999
 DEV_SEED_BASE = 1_000_000
+HARD_SEED_BASE = 1_500_000
 HELDOUT_SEED_BASE = 2_000_000
 LONG_RUN_SEED = 3_000_000
 SEEDS_PER_CONDITION = 10_000
@@ -28,6 +31,10 @@ SPLITS: dict[str, dict] = {
     "dev": {
         "seed_base": DEV_SEED_BASE,
         "conditions": ("nominal", "new_positions", "distractor", "lighting_camera", "tray_offset"),
+    },
+    "hard": {
+        "seed_base": HARD_SEED_BASE,
+        "conditions": ("clutter", "part_variants", "sensor_noise"),  # env/ HARD_CONDITIONS; tunable like dev
     },
     "heldout": {
         "seed_base": HELDOUT_SEED_BASE,
@@ -46,7 +53,7 @@ SPLITS: dict[str, dict] = {
 # Frozen 2026-12-14. Changing the split definition changes this hash and fails eval/tests/test_splits.py:
 # that is deliberate. Bump SPLIT_VERSION, update the test, and say why in docs/WHAT_BROKE.md.
 SPLIT_VERSION = 1
-SPLIT_HASH = "83e714206929396a"
+SPLIT_HASH = "2c6d5034cc66c66c"
 
 
 def split_hash() -> str:

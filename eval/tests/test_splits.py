@@ -9,7 +9,7 @@ from eval.run import main
 
 def test_split_definition_is_frozen():
     # Fails if anyone edits a split. Deliberate: bump SPLIT_VERSION + SPLIT_HASH and log why.
-    assert splits.split_hash() == splits.SPLIT_HASH == "83e714206929396a"
+    assert splits.split_hash() == splits.SPLIT_HASH == "2c6d5034cc66c66c"
 
 
 def test_seed_ranges_are_disjoint():
@@ -17,7 +17,9 @@ def test_seed_ranges_are_disjoint():
     held = {splits.episode_seed(c, e) for c in splits.SPLITS["heldout"]["conditions"] for e in range(200)}
     assert min(dev) > splits.TRAIN_SEED_MAX and min(held) > splits.TRAIN_SEED_MAX
     assert not dev & held and splits.LONG_RUN_SEED not in dev | held
-    assert max(dev) < splits.HELDOUT_SEED_BASE and max(held) < splits.LONG_RUN_SEED
+    hard = {splits.episode_seed(c, e) for c in splits.SPLITS["hard"]["conditions"] for e in range(200)}
+    assert not hard & (dev | held) and max(dev) < splits.HARD_SEED_BASE
+    assert max(hard) < splits.HELDOUT_SEED_BASE and max(held) < splits.LONG_RUN_SEED
     assert len(dev) == 5 * 200 and len(held) == 7 * 200
 
 
