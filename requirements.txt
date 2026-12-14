@@ -1,0 +1,9 @@
+# Python 3.12+ (LeRobot 0.7.x requires >=3.12)
+lerobot[dataset]==0.7.1
+mujoco>=3.3
+gymnasium>=1.1
+numpy
+matplotlib
+imageio
+imageio-ffmpeg
+scipy

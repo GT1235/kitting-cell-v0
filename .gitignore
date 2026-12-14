@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.egg-info/
+# Data / artifacts (large)
+datasets/
+data/
+outputs/
+checkpoints/
+*.ckpt
+*.pt
+*.pth
+*.safetensors
+wandb/
+*.mp4
+*.avi
+*.webm
+eval/videos/
+eval/results/*.csv
+!eval/results/.gitkeep
+env/smoke_out/
+# OS
+.DS_Store
+Thumbs.db
