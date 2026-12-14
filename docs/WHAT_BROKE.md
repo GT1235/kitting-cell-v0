@@ -208,3 +208,9 @@ Every real problem hit while building Kitting Cell v0, and how it was fixed. New
 - Cause: the script ran `lerobot-train` from `PATH`, which only has the venv's `bin/` after `source .venv/bin/activate`.
 - Fix: `train.py` now runs the `lerobot-train` next to `sys.executable` (falls back to `PATH`).
 - Verified by: a 5-step run with `PATH=/usr/bin:/bin` and no `VIRTUAL_ENV` on the Spark finished training.
+
+### Industrial recovery demos timed out at the 900-step cap  (2026-12-14, expert/generate)
+- Symptom: generating `kitting_expert_industrial_v0`, 21 of 24 recovery demos failed (noisy demos: 43/50 fine).
+- Cause: after a deliberate mid-carry drop the bolt rolls and re-grasping takes ~500-800 steps; with up to one sabotage per grasp the episode ran past `--max-steps 900`. Offset-grasp recovery was fine (8/8).
+- Fix: industrial set generated with `--max-steps 1500`. Recovery demos still succeed less often than on blocks (~30%), so the industrial set holds fewer recovery episodes; failed attempts are discarded, never saved.
+- Verified by: forcing one sabotage per episode on 8 seeds without the cap issue: drop 5/8, offset 8/8 (1800-step limit).

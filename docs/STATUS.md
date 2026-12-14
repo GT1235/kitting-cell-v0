@@ -75,6 +75,12 @@ Default local root: `datasets/kitting_expert_v0` (gitignored). Built: 200 episod
 (seeds from 100,000; the kept set depends on `--workers`, so use 16 to reproduce it). The cloud build with
 `--workers 4` (tarball in project files, `kitting-cell/kitting_expert_v0.tar`) is a cross-check only.
 
+**Industrial set (ready, not yet used for training):** `datasets/kitting_expert_industrial_v0`, repo id
+`local/kitting_expert_industrial_v0`, same schema. 200 episodes / 112,460 frames / 338 MB, seeds 200,000-200,303
+(304 attempted, 24 recovery episodes kept), bolt / nut / coupler parts. Build:
+`python -m expert.generate --num-demos 200 --workers 4 --part-set industrial --start-id 200000 --max-steps 1500 --root datasets/kitting_expert_industrial_v0`
+(tarball: `kitting-cell/kitting_expert_industrial_v0.tar` in project files). Check: `python -m expert.check_dataset --root datasets/kitting_expert_industrial_v0`.
+
 ### Policy interface (`eval/` calls, every policy implements)
 ```python
 class Policy:
