@@ -1,0 +1,4 @@
+stub_out/
+videos/
+__pycache__/
+.pytest_cache/

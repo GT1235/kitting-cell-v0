@@ -25,7 +25,8 @@ customer would judge a station, not just as a success rate.
 2. `expert/` — scripted expert that reads true sim state, plans grasps with IK + waypoints, and generates demos.
    Inject small noise and include recovery episodes so the policy sees off-nominal states.
    Save as a LeRobotDataset (images + joint state -> joint position actions).
-3. `policies/act/` — ACT training config and a Colab notebook (my laptop has no real GPU; training runs on Colab).
+3. `policies/act/` — ACT training config and a training script/notebook for the **DGX Spark** (NVIDIA GB10, ARM64/aarch64, CUDA).
+   All training runs on the Spark GPU. **No CPU training, no Colab.** Only use models/policies that run on the Spark.
    Check which training CLI the installed LeRobot version uses before writing commands.
 4. `policies/coded/` — non-learned baseline in the spirit of Code as Policies / CoPa: perception from the
    overhead camera (color segmentation + depth -> part pose), IK, scripted place. **No privileged sim state at
@@ -63,4 +64,6 @@ Outputs: `eval/results/*.csv`, plots in `eval/plots/`, a results table in `docs/
 - Prefer small, working, verified steps over big untested code. Run what you write.
 - Hardware scripts must never command motion without an explicit confirmation flag. Read-only by default.
 - Keep `docs/WHAT_BROKE.md` updated with every real problem hit and how it was fixed. This is part of the deliverable.
-- Environment: Windows laptop (Git Bash available). Local work is CPU only; GPU training happens in Colab.
+- Environment: Windows laptop (Git Bash available) for editing/sim; **all training on the DGX Spark** (aarch64 Linux,
+  CUDA GPU, added as a remote session). Never train on CPU. CPU is fine for sim, demo generation and policy inference
+  smoke tests. Install wheels for aarch64 on the Spark (PyTorch CUDA build for ARM64; check MuJoCo/torchcodec aarch64 wheels).
