@@ -1,9 +1,9 @@
 """Single source of truth for the `lerobot-train` command (LeRobot 0.7.1).
 
-The Colab notebook and the CPU smoke test both build their command here, so the flags that were
-verified locally are the flags that run on Colab.
+`python -m policies.act.train` (DGX Spark) and the smoke test both build their command here, so the smoke
+test exercises the same flags real training uses.
 
-    python -m policies.act.train_cmd --dataset-root /content/kitting_dataset --output-dir /content/out
+    python -m policies.act.train_cmd --dataset-root datasets/kitting_expert_v0 --output-dir outputs/train/act
 prints the full command.
 
 Notes on LeRobot 0.7.x (checked with `lerobot-train --help`):
@@ -18,12 +18,12 @@ from __future__ import annotations
 import argparse
 import shlex
 
-# ACT defaults from the paper / LeRobot, which is what we train on Colab.
+# ACT recipe from the paper / LeRobot defaults. The Spark's 128 GB unified memory allows larger batches.
 DEFAULT_STEPS = 100_000
 DEFAULT_BATCH = 8
 
 TINY_POLICY = {
-    # Only for CPU smoke tests: no ImageNet download, very small transformer.
+    # Only for the smoke test: no ImageNet download, very small transformer.
     "policy.pretrained_backbone_weights": "null",
     "policy.dim_model": "64",
     "policy.dim_feedforward": "128",
