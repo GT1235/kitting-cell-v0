@@ -33,7 +33,7 @@ def episode_seed(cond_idx: int, ep: int, base: int) -> int:
 
 def _run_chunk(job):
     policy, cond, seeds, stub, max_s, latency, ckpt = job
-    env = adapter.make_env(cond, seeds[0], stub, max_s)
+    env = adapter.make_env(cond, seeds[0], stub, max_s, render_cameras=policy in adapter.NEEDS_IMAGES)
     pol = adapter.make_policy(policy, env, stub, ckpt)
     rows = []
     for s in seeds:
@@ -117,8 +117,9 @@ def pick_videos(episodes: dict, n_each: int):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--policy", required=True, choices=["expert", "act", "act_dagger", "coded", "random"])
-    ap.add_argument("--checkpoint", help="checkpoint for act / act_dagger")
+    ap.add_argument("--policy", required=True, choices=["expert", "act", "act_dagger", "smolvla", "smolvla_dagger",
+                                                        "diffusion", "diffusion_dagger", "coded", "random"])
+    ap.add_argument("--checkpoint", help="checkpoint for learned policies (act, smolvla, diffusion, *_dagger)")
     ap.add_argument("--conditions", nargs="+", default=list(CONDITIONS), choices=CONDITIONS)
     ap.add_argument("--episodes", type=int, default=50)
     ap.add_argument("--seed", type=int, default=0, help="base seed")
@@ -136,8 +137,8 @@ def main(argv=None):
 
     stub = adapter.resolve_stub(a.stub)
     a.out = a.out or (HERE / "stub_out" if stub else HERE)
-    label = a.policy  # act_dagger uses the act wrapper with another checkpoint
-    loader = "act" if a.policy == "act_dagger" else a.policy
+    label = a.policy  # <x>_dagger uses the <x> wrapper with the DAgger checkpoint
+    loader = a.policy.removesuffix("_dagger")
     results, plot_dir, vid_dir = a.out / "results", a.out / "plots", a.out / "videos"
     results.mkdir(parents=True, exist_ok=True)
     print(f"policy={label} env={'STUB' if stub else 'env/'} conditions={a.conditions} "
@@ -179,7 +180,8 @@ def main(argv=None):
     write_csv(results / f"summary_{label}.csv", sum_rows)
 
     if a.long_run_minutes > 0:
-        env = adapter.make_env("nominal", a.seed, stub, a.long_run_minutes * 60 + 60)
+        env = adapter.make_env("nominal", a.seed, stub, a.long_run_minutes * 60 + 60,
+                               render_cameras=loader in adapter.NEEDS_IMAGES)
         pol = adapter.make_policy(loader, env, stub, a.checkpoint)
         lr = run_long(env, pol, a.seed + 999_999, a.long_run_minutes, a.stall_seconds, a.latency_steps)
         lr = {"policy": label, **lr}

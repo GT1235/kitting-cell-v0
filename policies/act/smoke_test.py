@@ -1,185 +1,143 @@
-"""End-to-end ACT smoke test on CPU (run from repo root):
+"""End-to-end smoke test for policies/act/ on the GPU (DGX Spark), no downloads, ~30 s.
 
     python -m policies.act.smoke_test
 
-1. Writes a tiny synthetic LeRobotDataset (v3, lerobot 0.7.1) with the exact schema from docs/STATUS.md
-   (fps 30, observation.state (6,), two 240x320 video cameras, action (6,), task string).
-2. Trains ACT for a few steps through the same entry point the Colab notebook uses (`lerobot-train`),
-   with tiny dims and no pretrained backbone weights (no downloads).
-3. Loads the checkpoint through ACTPolicyWrapper and checks act() returns a finite float32[6].
-Prints PASS at the end. Use --keep to leave the temp dir for inspection.
+1. Builds a tiny synthetic LeRobotDataset with the kitting-cell feature layout.
+2. Trains a tiny ACT for 20 steps on CUDA with the same `lerobot-train` builder that real training uses.
+3. Loads the checkpoint with ACTPolicyWrapper and checks:
+   - act() returns finite float32[6] for 2 episodes (reset between them),
+   - wrapper output == LeRobot's own preprocessor -> policy -> postprocessor path on a dataset frame,
+   - same seed + same obs -> same actions (deterministic at eval time).
+
+Needs a CUDA GPU. `--device cpu` exists only to check the code plumbing on a machine without a GPU
+(20 steps of a tiny model on noise); it is not a way to train.
 """
 
 from __future__ import annotations
 
 import argparse
-import os
 import shutil
 import subprocess
 import sys
 import tempfile
-import time
 from pathlib import Path
 
 import numpy as np
+import torch
 
-FPS = 30
-H, W = 240, 320
-JOINTS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"]
-TASK = "kit the parts into the tray"
-
-FEATURES = {
-    "observation.state": {"dtype": "float32", "shape": (6,), "names": JOINTS},
-    "observation.images.overhead": {
-        "dtype": "video",
-        "shape": (H, W, 3),
-        "names": ["height", "width", "channels"],
-    },
-    "observation.images.wrist": {
-        "dtype": "video",
-        "shape": (H, W, 3),
-        "names": ["height", "width", "channels"],
-    },
-    "action": {"dtype": "float32", "shape": (6,), "names": JOINTS},
-}
-
-# Tiny ACT so a CPU step takes ~seconds. The real run uses the notebook's hyperparameters.
-TINY_ACT_FLAGS = [
-    "--policy.dim_model=32",
-    "--policy.n_heads=2",
-    "--policy.dim_feedforward=64",
-    "--policy.n_encoder_layers=1",
-    "--policy.n_decoder_layers=1",
-    "--policy.n_vae_encoder_layers=1",
-    "--policy.latent_dim=8",
-    "--policy.chunk_size=10",
-    "--policy.n_action_steps=10",
-]
+from policies.act.train_cmd import build_train_cmd
 
 
-def make_dataset(root: Path, n_episodes: int = 2, n_frames: int = 20, seed: int = 0) -> None:
-    os.environ.setdefault("SVT_LOG", "1")  # quiet the SVT-AV1 encoder banner (errors only)
+def main() -> None:
+    p = argparse.ArgumentParser()
+    p.add_argument("--workdir", type=Path, default=Path(tempfile.gettempdir()) / "act_smoke")
+    p.add_argument("--keep", action="store_true")
+    p.add_argument("--device", default="cuda", choices=["cuda", "cpu"])
+    args = p.parse_args()
+
+    if args.device == "cuda" and not torch.cuda.is_available():
+        sys.exit(
+            "No CUDA GPU visible to PyTorch. Run this on the DGX Spark (see policies/act/README.md).\n"
+            "Plumbing check without a GPU: python -m policies.act.smoke_test --device cpu"
+        )
+
+    work = args.workdir
+    if work.exists():
+        shutil.rmtree(work)
+    ds_root, out_dir = work / "dataset", work / "train_out"
+
+    print("[1/3] building dummy dataset")
+    subprocess.run(
+        [sys.executable, "-m", "policies.act.make_dummy_dataset", "--root", str(ds_root)],
+        check=True,
+    )
+
+    print(f"[2/3] training tiny ACT for 20 steps on {args.device}")
+    cmd = build_train_cmd(
+        dataset_repo_id="local/kitting_dummy",
+        dataset_root=str(ds_root),
+        output_dir=str(out_dir),
+        job_name="act_smoke",
+        steps=20,
+        batch_size=4,
+        save_freq=20,
+        device=args.device,
+        num_workers=0,
+        log_freq=10,
+        tiny=True,
+    )
+    print(" ".join(cmd))
+    subprocess.run(cmd, check=True)
+
+    print("[3/3] checking ACTPolicyWrapper")
     from lerobot.datasets import LeRobotDataset
 
-    rng = np.random.default_rng(seed)
-    ds = LeRobotDataset.create(
-        repo_id="local/kitting_smoke",
-        fps=FPS,
-        features=FEATURES,
-        root=root,
-        robot_type="so101_sim",
-        use_videos=True,
-    )
-    for _ in range(n_episodes):
-        q = rng.uniform(-0.5, 0.5, size=6).astype(np.float32)
-        for _ in range(n_frames):
-            target = (q + rng.normal(0, 0.02, size=6)).astype(np.float32)
-            ds.add_frame(
-                {
-                    "observation.state": q,
-                    "observation.images.overhead": rng.integers(0, 256, (H, W, 3), dtype=np.uint8),
-                    "observation.images.wrist": rng.integers(0, 256, (H, W, 3), dtype=np.uint8),
-                    "action": target,
-                    "task": TASK,
+    from policies.act.policy import ACTPolicyWrapper
+
+    torch.manual_seed(0)
+    w = ACTPolicyWrapper(out_dir, device=args.device)
+    print(w.info)
+    ds = LeRobotDataset("local/kitting_dummy", root=ds_root)
+
+    def frame_to_obs(i: int) -> dict:
+        item = ds[i]
+        obs = {}
+        for k in w.input_features:
+            v = item[k]
+            if v.ndim == 3:  # float CHW [0,1] -> uint8 HWC, as the env renders it
+                obs[k] = (v.permute(1, 2, 0).numpy() * 255).round().astype(np.uint8)
+            else:
+                obs[k] = v.numpy()
+        return obs, item
+
+    # eval/ imports it under this name.
+    from policies.act import ACTPolicy
+    assert ACTPolicy is ACTPolicyWrapper
+
+    # 2 episodes with reset in between; nested / short-key obs exercise the key lookup.
+    for ep in range(2):
+        w.reset(seed=ep)
+        for i in range(25):
+            obs, _ = frame_to_obs(ep * 40 + i)
+            if ep == 1:  # the env's obs layout (docs/STATUS.md): state / overhead / wrist
+                obs = {
+                    "overhead": obs["observation.images.overhead"],
+                    "wrist": obs["observation.images.wrist"],
+                    "state": obs["observation.state"],
                 }
-            )
-            q = target
-        ds.save_episode()
-    ds.finalize()
+            if i == 12:
+                w.on_respawn()
+            a = w.act(obs, info={"privileged": True})
+            assert a.shape == (6,) and a.dtype == np.float32 and np.isfinite(a).all(), a
+    print("  act(): OK over 2 episodes, both obs layouts")
 
+    # Wrapper vs LeRobot's own path on the same (uint8-quantized) frame.
+    obs, item = frame_to_obs(5)
+    w.reset()
+    torch.manual_seed(1)
+    a_wrap = w.act(obs)
+    ref = {k: torch.from_numpy(obs[k]).permute(2, 0, 1).float().div(255).unsqueeze(0)
+           if obs[k].ndim == 3 else torch.from_numpy(obs[k]).unsqueeze(0) for k in obs}
+    ref["task"] = [""]
+    w.policy.reset()
+    torch.manual_seed(1)
+    with torch.no_grad():
+        a_ref = w.postprocessor(w.policy.select_action(w.preprocessor(ref))).squeeze(0).numpy()
+    np.testing.assert_allclose(a_wrap, a_ref, atol=1e-4)
+    print(f"  matches LeRobot pipeline: max |diff| = {np.abs(a_wrap - a_ref).max():.2e}")
 
-def train_cmd(dataset_root: Path, output_dir: Path, steps: int) -> list[str]:
-    """Same entry point + flag names as train_colab.ipynb, only sizes differ."""
-    exe = shutil.which("lerobot-train") or str(Path(sys.executable).parent / "lerobot-train")
-    return [
-        exe,
-        "--dataset.repo_id=local/kitting_smoke",
-        f"--dataset.root={dataset_root}",
-        "--policy.type=act",
-        "--policy.device=cpu",
-        "--policy.push_to_hub=false",
-        "--policy.pretrained_backbone_weights=null",
-        *TINY_ACT_FLAGS,
-        f"--output_dir={output_dir}",
-        "--job_name=act_smoke",
-        f"--steps={steps}",
-        "--batch_size=2",
-        "--num_workers=0",
-        f"--save_freq={steps}",
-        "--log_freq=1",
-        "--trackio.enable=false",
-        "--seed=0",
-    ]
+    # Determinism: two fresh resets on the same obs give the same first action.
+    w.reset()
+    a1 = w.act(obs)
+    w.reset()
+    a2 = w.act(obs)
+    np.testing.assert_allclose(a1, a2, atol=1e-6)
+    print("  deterministic after reset: OK")
 
-
-def main() -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--steps", type=int, default=4)
-    ap.add_argument("--keep", action="store_true", help="keep the temp dir")
-    args = ap.parse_args()
-
-    tmp = Path(tempfile.mkdtemp(prefix="act_smoke_"))
-    ds_root = tmp / "kitting_smoke"
-    out_dir = tmp / "train"
-    t0 = time.time()
-    try:
-        print(f"[1/3] writing synthetic dataset -> {ds_root}")
-        make_dataset(ds_root)
-        from lerobot.datasets import LeRobotDataset
-
-        ds = LeRobotDataset("local/kitting_smoke", root=ds_root)
-        print(f"      episodes={ds.num_episodes} frames={ds.num_frames} fps={ds.fps}")
-        assert ds.fps == FPS and ds.num_episodes == 2
-        for k, f in FEATURES.items():
-            assert tuple(ds.features[k]["shape"]) == tuple(f["shape"]), (k, ds.features[k]["shape"])
-            assert ds.features[k]["dtype"] == f["dtype"], (k, ds.features[k]["dtype"])
-
-        cmd = train_cmd(ds_root, out_dir, args.steps)
-        print("[2/3] training:", " ".join(cmd))
-        env = dict(os.environ, HF_HUB_OFFLINE="1", OMP_NUM_THREADS="2", TOKENIZERS_PARALLELISM="false")
-        res = subprocess.run(cmd, env=env, capture_output=True, text=True)
-        if res.returncode != 0:
-            print(res.stdout[-4000:])
-            print(res.stderr[-8000:])
-            raise RuntimeError(f"lerobot-train exited with {res.returncode}")
-        loss_lines = [ln for ln in (res.stdout + res.stderr).splitlines() if "loss" in ln and "step" in ln]
-        for ln in loss_lines[-3:]:
-            print("      " + ln.strip()[-160:])
-
-        ckpt = out_dir / "checkpoints" / "last" / "pretrained_model"
-        print(f"[3/3] loading {ckpt} through ACTPolicyWrapper")
-        for name in ("config.json", "model.safetensors", "policy_preprocessor.json", "policy_postprocessor.json"):
-            assert (ckpt / name).is_file(), f"missing {ckpt / name}"
-
-        from policies.act.policy import ACTPolicyWrapper
-
-        pol = ACTPolicyWrapper(out_dir, device="cpu")  # run dir resolves to checkpoints/last/pretrained_model
-        rng = np.random.default_rng(1)
-        obs = {
-            "state": rng.uniform(-0.5, 0.5, 6).astype(np.float32),
-            "overhead": rng.integers(0, 256, (H, W, 3), dtype=np.uint8),
-            "wrist": rng.integers(0, 256, (H, W, 3), dtype=np.uint8),
-        }
-        pol.reset(seed=0)
-        a = pol.act(obs, info={"ignored": True})
-        print(f"      action={np.array2string(a, precision=3)} dtype={a.dtype} shape={a.shape}")
-        assert isinstance(a, np.ndarray) and a.shape == (6,) and a.dtype == np.float32
-        assert np.all(np.isfinite(a))
-        # queue: with n_action_steps=10 the next 9 calls come from the queue; reset() must clear it
-        assert len(pol.policy._action_queue) == 9, len(pol.policy._action_queue)
-        pol.reset()
-        assert len(pol.policy._action_queue) == 0
-        for _ in range(12):  # crosses a chunk boundary
-            a = pol.act(obs)
-            assert a.shape == (6,) and np.all(np.isfinite(a))
-        print(f"PASS ({time.time() - t0:.1f}s)")
-        return 0
-    finally:
-        if args.keep:
-            print(f"kept {tmp}")
-        else:
-            shutil.rmtree(tmp, ignore_errors=True)
+    if not args.keep:
+        shutil.rmtree(work)
+    print("SMOKE TEST PASSED")
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    main()

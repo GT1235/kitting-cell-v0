@@ -14,6 +14,79 @@ Every real problem hit while building Kitting Cell v0, and how it was fixed. New
 
 ---
 
+### Recovery demos labelled the injected mistake as the expert's action  (2026-12-14, expert, found by critic)
+- Symptom: in recovery episodes the deliberate 2 cm offset grasp and mid-carry drop were planned by the expert,
+  so the recorded actions taught the mistake itself. Waypoint noise had the same problem.
+- Fix: perturbations now act only on the executed action (a wrist-pan offset during the grasp phase; the gripper
+  forced open for 12 frames mid-carry). The recorded action is always the expert's clean intent. Waypoint noise is
+  off; the only noise is correlated execution noise during free-space moves (DART-style). The partial 200-demo run
+  (168 demos) was discarded and regenerated.
+- Verified by: `expert.evaluate --recovery-prob 0.6 --action-noise 0.02`: 23/25, with longer episodes (16.6 s vs 13.6 s)
+  showing recoveries.
+
+### Demo seeds overlapped eval seeds  (2026-12-14, expert, found by critic)
+- Fix: demos use seeds from 100,000 (`expert.generate --start-id`). Eval uses < 50,000 and DAgger 1M-4M (STATUS.md).
+
+### Open jaw knocked neighbouring parts over  (2026-12-14, expert, found by coded-baseline thread)
+- Fix: the neighbour-clearance weight in `_grasp_yaw` went from 20 to 1000, so it beats wrist-roll travel.
+- Verified by: `python -m expert.evaluate --episodes 50`: 50/50 (was 48/50).
+
+### Decimated meshes made the arm not look like an SO-101  (2026-12-14, env)
+- Symptom: Gauri: "nothing looks like a so101". The upper arm, base and wrist looked smeared and broken in renders.
+- Cause: to speed up CPU rendering, the visual meshes were decimated ~85% with fast-simplification. Anything past
+  ~50% reduction collapses thin features (upper-arm volume -10%, bounding boxes off by 6 mm).
+- Fix: `env/tools/decimate_meshes.py` now uses 50% reduction and keeps the original mesh when the volume changes
+  >2%. Collision is unaffected (it never used those meshes). The first 200-demo run was stopped and restarted.
+- Verified by: side-by-side render, original vs new low-poly (matches); render 0.064 s vs 0.088 s per 240×320 frame.
+
+### Expert looped forever on a cylinder tipped onto its side  (2026-12-14, expert, found by eval long run)
+- Symptom: 30-min long run: the expert re-picked and re-placed the blue cylinder for minutes (seed 999999).
+- Cause: a cylinder lying on its side can't be stood back up with a top-down pinch grasp, so "seated" never held.
+- Fix: per-part attempt budget (`MAX_ATTEMPTS=5`, reset when the part is respawned or moves >6 cm). The expert
+  then gives up on that part and parks, which shows up as a clean stall in eval.
+- Verified by: `/tmp/longrun.py 999999 5`: one stall at step 6057, plan empty, arm parked; 432 parts/h.
+
+### Part dragged out of the tray after release  (2026-12-14, expert)
+- Symptom: a cube seated in its slot got carried out of the tray when the arm moved to the next part.
+- Cause 1: the position servos lag the command. The expert treated a waypoint as reached when the *command* got
+  there, then moved sideways while the real fingers were still inside the cell.
+  Cause 2: the pads were inside the cell (below the 14 mm walls) and wedged against the wall when opening.
+- Fix: waypoints wait for the real TCP (within 6 mm, or the arm stopped). Parts are grasped from the top
+  (pads cover the top 14 mm), so pads stay above the walls, which were lowered to 10 mm.
+- Verified by: `python -m expert.evaluate --episodes 50`: 48/50.
+
+### Cylinders tipped over / rolled away  (2026-12-14, env + expert)
+- Symptom: the blue cylinder fell over when a neighbouring part was grasped, then rolled across the table.
+- Cause: the open moving jaw swings ~4 cm along the closing axis and hit neighbours 4.5–5 cm away. Lying cylinders
+  had no rolling resistance.
+- Fix: spawn spacing 5.5 cm; the grasp yaw is chosen to keep the moving-jaw side clear of other parts; gripper
+  opens to 0.5 rad instead of 0.7; condim 6 on parts (rolling friction); cylinder 23 mm wide × 28 mm tall.
+- Verified by: 59/60 seeds in the development run.
+
+### Wrist roll hit its joint limit while carrying  (2026-12-14, expert)
+- Symptom: the arm froze mid-carry with an IK error of 8 mm; wrist_roll was pinned at +2.84 rad.
+- Cause: the place yaw was chosen as the multiple of π/2 nearest the current yaw, ignoring wrist_roll limits.
+- Fix: `_pick_yaw` IK-checks every candidate yaw and picks the reachable one with the least wrist-roll travel.
+- Verified by: 10-seed run went from 2 stalls to 0.
+
+### The stock SO-101 gripper can't hold small parts in MuJoCo  (2026-12-14, env)
+- Symptom: the jaw meshes collide as convex hulls. The fixed jaw's hull fills the space between the fingers.
+- Fix: thin box pads on each finger's inner face do the grasping (`scene.py`, `fixed_pad`/`moving_pad`). The
+  jaw hulls no longer collide. Elliptic cones, impratio 10, 3 noslip iterations, torsional friction 0.05.
+  A `tcp` site sits between the fingertips.
+- Verified by: expert lift-and-carry of all 3 part types; 96% end-to-end success on 50 seeded nominal episodes.
+
+### CPU rendering too slow for demo generation  (2026-12-14, env)
+- Symptom: 0.21 s per 240×320 frame (two cameras → ~2 steps/s).
+- Cause: Mesa llvmpipe software GL; 322k-triangle meshes; shadow maps.
+- Fix: shadows off, 50% decimated visual meshes, one llvmpipe thread per demo worker, 4 parallel workers.
+  On the DGX Spark, EGL rendering on the GPU makes this a non-issue.
+- Verified by: ~15 env steps/s per worker with both cameras.
+
+### `mujoco.Renderer` failed: "OpenGL platform library has not been loaded"  (2026-12-14, env)
+- Cause: `MUJOCO_GL=egl` must be set before `mujoco` is first imported. libegl1 also had to be installed.
+- Fix: `env/__init__.py` sets it on Linux, so import `env` before `mujoco`.
+
 ### LeRobot 0.7.1 requires Python ≥ 3.12  (2026-12-14, repo)
 - Symptom: CLAUDE.md says Python 3.10+, but `lerobot==0.7.1` metadata says `Requires-Python: >=3.12`.
 - Cause: recent LeRobot releases dropped 3.10/3.11.

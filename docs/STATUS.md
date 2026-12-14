@@ -7,12 +7,12 @@ Legend: ✅ done (done-when command was run and passed) · 🟡 in progress · �
 
 | # | Workstream | Owner folder | Status | Done when (run from repo root) |
 |---|---|---|---|---|
-| 1 | Env | `env/` | 🟡 | `python -m env.smoke_test` loads the scene, steps 200 random actions, saves `env/smoke_out/overhead.png` + `wrist.png` |
+| 1 | Env | `env/` | ✅ | `python -m env.smoke_test` loads the scene, steps 200 random actions, saves `env/smoke_out/overhead.png` + `wrist.png` |
 | 2 | Hardware diagnostic | `hardware/` | ⛔ dropped (Gauri already diagnosed the arm: shoulder servo is broken) | n/a, `hardware/` is a placeholder |
 | 3 | Docs + repo | `docs/`, root | ✅ | `ls docs/STATUS.md docs/WHAT_BROKE.md README.md .gitignore` |
-| 4 | Expert + demos | `expert/` | ⬜ | `python -m expert.evaluate --episodes 50` prints success ≥ 90% on nominal; `python -m expert.generate --num-demos 200` writes a LeRobotDataset that `python -m expert.check_dataset` loads |
-| 5 | Eval harness | `eval/` | ⬜ | `python -m eval.run --policy expert` writes `eval/results/*.csv`, `eval/plots/*.png`, and ≥2 videos in `eval/videos/` |
-| 6 | ACT (Colab + local wrapper) | `policies/act/` | ⬜ | `python -m policies.act.smoke_test` builds a tiny ACT from the dataset schema, trains a few CPU steps, saves, reloads through the wrapper and produces a valid action |
+| 4 | Expert + demos | `expert/` | 🟡 expert ✅ 50/50 nominal; 200-demo dataset generating | `python -m expert.evaluate --episodes 50` prints success ≥ 90% on nominal; `python -m expert.generate --num-demos 200` writes a LeRobotDataset that `python -m expert.check_dataset` loads |
+| 5 | Eval harness | `eval/` | 🟡 (PR #3) | `python -m eval.run --policy expert` writes `eval/results/*.csv`, `eval/plots/*.png`, and ≥2 videos in `eval/videos/` |
+| 6 | ACT (DGX Spark training + local wrapper) | `policies/act/` | 🟡 (merged; retargeting Colab → DGX Spark) | `python -m policies.act.smoke_test` (wrapper/CLI plumbing check only) and a real `lerobot-train` run **on the DGX Spark GPU**. No CPU or Colab training. |
 | 7 | Coded baseline | `policies/coded/` | ⬜ (Phase 3) | `python -m eval.run --policy coded --conditions nominal` prints a success rate |
 | 8 | DAgger round | `dagger/` | ⬜ (Phase 3) | `python -m dagger.run_round --checkpoint <ckpt>` writes an aggregated dataset + a matched-control dataset |
 
@@ -26,7 +26,15 @@ obs, info = env.reset(seed=123)
 obs, reward, terminated, truncated, info = env.step(action)
 frame = env.render()   # overhead RGB frame
 ```
-- `CONDITIONS = ["nominal", "new_positions", "distractor", "lighting_camera", "tray_offset"]`
+- `CONDITIONS = ["nominal", "new_positions", "distractor", "lighting_camera", "tray_offset"]` (the spec's five)
+- `HARD_CONDITIONS = ["clutter", "part_variants", "sensor_noise"]`, `ALL_CONDITIONS = CONDITIONS + HARD_CONDITIONS`:
+  clutter = parts 3.0-3.6 cm apart in a tight cluster; part_variants = each part scaled 0.85-1.15x + colour shift
+  (use `env.part_size(i)` / `env.part_half_height(i)`, not PartType.size); sensor_noise = RGB noise + gain jitter,
+  depth noise 2 mm + 1% dropouts, joint encoder noise 0.003 rad.
+- `HELDOUT_CONDITIONS` (frozen in eval/splits.py, implemented in env/): depth_noise, same_color_distractor,
+  touching_parts, lying_cylinder, size_variation, color_shift, tray_rotated. `env.part_shape(i)` gives the current
+  shape and `env.tray_yaw` the tray rotation (slot positions and seating already account for it).
+- `make_env(..., overhead_depth=True)` adds `obs["overhead_depth"]`: float32 (H, W), metres along the optical axis.
   (nominal = training distribution; new_positions = part spawn region shifted/widened; distractor = extra
   non-target part on the table; lighting_camera = light + camera pose jitter; tray_offset = tray shifted).
 - Control rate **30 Hz** (one `step` = 1/30 s of sim). Cameras render at the same 30 Hz.
@@ -48,6 +56,11 @@ frame = env.render()   # overhead RGB frame
 - `env.unwrapped.respawn_parts()` respawns the target parts in the source area without resetting the arm
   (for the 30-sim-minute long run). `env.unwrapped.model` / `.data` expose MuJoCo.
 
+### Seed ranges (disjoint; eval/splits.py is the source of truth)
+- training (expert demos, DAgger rollouts, tuning): 0-999,999. Expert demos default to 100,000+
+  (`expert.generate --start-id`). DAgger must also stay below 1,000,000.
+- eval: dev 1,000,000+, heldout 2,000,000+, long run 3,000,000.
+
 ### Dataset (`expert/` writes, `policies/act/` + `dagger/` read)
 LeRobotDataset v3 (lerobot 0.7.1), fps 30, robot_type `so101_sim`:
 - `observation.state`: float32 (6,)  names = joint order above
@@ -65,6 +78,10 @@ class Policy:
 ```
 Learned/coded policies must ignore `info` (privileged). Only the expert may use it.
 Expert: `from expert import ScriptedExpert; pol = ScriptedExpert(env)` (reads privileged state via `env.unwrapped`).
+
+## Compute
+- Training: **DGX Spark only** (aarch64, CUDA). No CPU training, no Colab.
+- Sim, demo generation, eval and the CPU inference wrapper run anywhere (laptop or Spark).
 
 ## Requests between workstreams
 _(none yet)_

@@ -1,87 +1,118 @@
-# policies/act: ACT training (Colab) + local CPU wrapper
+# policies/act: ACT training on the DGX Spark + policy wrapper for eval/
+
+**Training runs on the DGX Spark GPU only (GB10, ARM64 Ubuntu, CUDA, 128 GB unified memory). Never on CPU.**
+`python -m policies.act.train` refuses to start without CUDA. Pinned to **LeRobot 0.7.1** (Python >= 3.12).
+
+ACT (LeRobot `act`, ResNet18 backbone + transformer, ~52M params) is the only model trained here. It fits the
+Spark easily: no flash-attention or custom CUDA kernels, plain PyTorch ops.
 
 | File | What |
 |---|---|
-| `train_colab.ipynb` | Colab notebook: install LeRobot 0.7.1, get the dataset (uploaded zip or HF Hub), train ACT with `lerobot-train`, zip/download or push the checkpoint |
-| `policy.py` | `ACTPolicyWrapper(checkpoint_path, device="cpu")`: the shared Policy interface (`reset(seed=None)`, `act(obs, info=None) -> np.float32[6]`) |
-| `smoke_test.py` | CPU end-to-end check: tiny synthetic dataset (exact STATUS.md schema) → 4 `lerobot-train` steps → reload via the wrapper → valid action |
+| `train.py` | **Main entry point.** `--check` (GPU sanity), train, `--resume`, `--dry-run`. GPU only |
+| `train_cmd.py` | Builds the `lerobot-train` command; shared by `train.py`, the smoke test and the notebook |
+| `policy.py` | `ACTPolicyWrapper` (alias `policies.act.ACTPolicy`): `reset(seed=None)`, `act(obs, info=None) -> np.float32[6]`, `on_respawn()`. Uses CUDA when available |
+| `smoke_test.py` | Done-when command: tiny synthetic dataset -> 20 GPU training steps -> reload through the wrapper -> checks |
+| `make_dummy_dataset.py` | Tiny synthetic LeRobotDataset with the exact docs/STATUS.md schema (noise, testing only) |
 
-## 1. Local smoke test (CPU, ~20-30 s)
+## 1. DGX Spark setup (once)
+
+DGX OS is Ubuntu 24.04 on ARM64 (aarch64) with Python 3.12 and the NVIDIA driver preinstalled.
 
 ```bash
-source .venv/bin/activate          # Python 3.12+, lerobot 0.7.1 (+ accelerate, see below)
-python -m policies.act.smoke_test  # prints PASS at the end; --keep leaves the temp dir for inspection
+sudo apt-get install -y ffmpeg python3.12-venv      # ffmpeg libs are needed by torchcodec to decode dataset videos
+cd kitting-cell-v0
+python3.12 -m venv .venv && source .venv/bin/activate
+pip install -U pip
+pip install "lerobot[training]==0.7.1"               # also pulls torch, torchvision, torchcodec, accelerate, trackio
+pip install -r requirements.txt
+python -c "import torch; print(torch.__version__, torch.version.cuda, torch.cuda.is_available(), torch.cuda.get_device_name(0), torch.cuda.get_device_capability(0))"
 ```
 
-`lerobot-train` refuses to start without `accelerate` (`pip install "accelerate>=1.14,<2"`, or install
-`lerobot[training]==0.7.1`, which also pulls Trackio).
+Expect `True`, `NVIDIA GB10` and capability `(12, 1)`.
 
-## 2. Train on Colab
+ARM64 notes:
+- PyTorch's Linux aarch64 wheels on PyPI are CUDA builds (they depend on the `nvidia-*-cu13` packages), so the plain
+  `pip install` above gets a GPU torch. PyTorch states its ARM binaries built with CUDA >= 12.8 support the Spark
+  (sm_121 is binary-compatible with sm_120).
+- If `torch.version.cuda` prints `None` you got a CPU-only wheel, and if `is_available()` is `False` with a CUDA
+  version printed, the wheel's CUDA is newer than the driver. Either way, reinstall torch from PyTorch's CUDA 13.0
+  index, which matches DGX OS's driver:
+  `pip install --force-reinstall torch torchvision --index-url https://download.pytorch.org/whl/cu130`
+  (keep the versions inside LeRobot 0.7.1's pins: `torch<2.16`, `torchvision<0.30`).
+- torchcodec ships aarch64 wheels (LeRobot needs >= 0.11 on ARM). It needs the system ffmpeg libraries from apt.
+- Alternative if pip fights you: NVIDIA's NGC PyTorch container (`nvcr.io/nvidia/pytorch:25.12-py3` or newer)
+  supports the GB10; `pip install "lerobot[training]==0.7.1"` inside it, without letting pip replace its torch.
 
-1. Locally, make the dataset available to Colab, one of:
-   * **zip**: `cd datasets && zip -r kitting_expert_v0.zip kitting_expert_v0` (upload it when the notebook asks,
-     or put it on Google Drive and set `ZIP_PATH`), or
-   * **HF Hub** (private):
-     ```python
-     from lerobot.datasets import LeRobotDataset
-     LeRobotDataset("<hf-user>/kitting_expert_v0", root="datasets/kitting_expert_v0").push_to_hub(private=True)
-     ```
-     then set `DATA_SOURCE="hub"`, `HF_DATASET_REPO_ID="<hf-user>/kitting_expert_v0"`.
-2. Open `policies/act/train_colab.ipynb` in Colab (File → Upload notebook, or open it from GitHub), pick a GPU runtime.
-3. Optional Colab secrets (key icon): `HF_TOKEN` (Hub dataset/model + Trackio), `GITHUB_TOKEN` (read access to
-   `GT1235/kitting-cell-v0`, only used to clone the repo for the wrapper sanity check). Without secrets the notebook
-   asks with a hidden prompt; leave blank to skip.
-4. Set the cell-1 parameters (steps, batch size per GPU: see the hyperparameter table in the notebook), Run all.
-5. Result: `<OUTPUT_ROOT>/export/<RUN_NAME>_step<N>_pretrained_model.zip` (downloaded automatically unless on
-   Drive), and optionally pushed to `HF_MODEL_REPO_ID`.
-
-The training command the notebook runs (GPU values):
+Then check the GPU and the dataset:
 
 ```bash
-lerobot-train \
-  --dataset.repo_id=local/kitting_expert_v0 --dataset.root=/content/datasets/kitting_expert_v0 \
+python -m policies.act.train --check      # GPU matmul + ResNet18 fwd/bwd, memory, decodes one dataset frame
+python -m policies.act.smoke_test         # done-when: ends with SMOKE TEST PASSED
+```
+
+## 2. Train
+
+The dataset comes from expert/ at `datasets/kitting_expert_v0` (repo id `local/kitting_expert_v0`, docs/STATUS.md).
+It is too big for git (~700 MB). Either regenerate it on the Spark with `python -m expert.generate --num-demos 200`
+(deterministic seeds) or copy the folder over, e.g. `rsync -a datasets/kitting_expert_v0 spark:kitting-cell-v0/datasets/`.
+
+```bash
+python -m policies.act.train                         # 100k steps, batch 8, checkpoint every 10k
+python -m policies.act.train --resume                # continue outputs/train/act_kitting_v0 after an interruption
+python -m policies.act.train --run act_bs32 --batch-size 32 --amp   # bigger batch + mixed precision
+```
+
+Run long jobs inside `tmux` so they survive a dropped SSH session. Output:
+`outputs/train/<run>/checkpoints/<step>/pretrained_model` (gitignored).
+
+The exact command `train.py` runs (`--dry-run` prints it):
+
+```bash
+lerobot-train --dataset.repo_id=local/kitting_expert_v0 --dataset.root=datasets/kitting_expert_v0 \
   --policy.type=act --policy.device=cuda --policy.push_to_hub=false \
-  --policy.chunk_size=100 --policy.n_action_steps=50 \
-  --policy.optimizer_lr=1e-5 --policy.optimizer_lr_backbone=1e-5 \
-  --output_dir=/content/outputs/train/act_kitting_v0 --job_name=act_kitting_v0 \
-  --steps=80000 --batch_size=16 --num_workers=<vCPUs> --save_freq=10000 --log_freq=200 --seed=1000 \
-  --trackio.enable=false            # or --trackio.enable=true --trackio.project=kitting-cell (needs HF token)
-# resume after a disconnect:
-lerobot-train --resume=true --config_path=<output_dir>/checkpoints/last/pretrained_model/train_config.json
+  --policy.chunk_size=100 --policy.n_action_steps=100 --policy.use_amp=false \
+  --output_dir=outputs/train/act_kitting_v0 --job_name=act_kitting_v0 \
+  --steps=100000 --batch_size=8 --num_workers=8 --save_freq=10000 --log_freq=200 \
+  --env_eval_freq=0 --seed=1000 --trackio.enable=false --trackio.push_to_hub=false
 ```
 
-Experiment tracking: LeRobot 0.7.1 replaced wandb with **Trackio** (`--trackio.*`); there is no `--wandb.*` flag.
+LeRobot 0.7 differences from older tutorials: the entry point is `lerobot-train`. Training logs go to Trackio
+(`--trackio` flag) instead of wandb, and there is no `--wandb.*` flag. `--policy.push_to_hub` defaults to true and
+then demands a `repo_id`, so it is set false. `--env_eval_freq=0` because our env is not a LeRobot env, so eval/
+does the evaluation.
 
-The same command runs locally on CPU too (add `--policy.device=cpu`), but a full-size ACT step takes about 1 s at
-batch 2 on this machine, so real training belongs on Colab.
+Batch size: 8 is the ACT recipe. The Spark's 128 GB unified memory fits much larger batches. If you raise it, also
+consider raising `--policy.optimizer_lr` (pass through `train_cmd.build_train_cmd(extra=...)`) and compare runs.
 
-## 3. Use a trained checkpoint
+## 3. Run a checkpoint in eval/
 
-Unzip the exported zip anywhere, e.g. `outputs/act/act_kitting_v0/` (contains `config.json`, `model.safetensors`,
-`policy_preprocessor*.{json,safetensors}`, `policy_postprocessor*.{json,safetensors}`, `train_config.json`).
-
-`checkpoint_path` can be that `pretrained_model` folder, a `checkpoints/<step>` folder, or a whole training
-`output_dir` (resolves `checkpoints/last/pretrained_model`).
+```bash
+python -m eval.run --policy act --checkpoint outputs/train/act_kitting_v0
+```
 
 ```python
-from policies.act.policy import ACTPolicyWrapper
-pol = ACTPolicyWrapper("outputs/act/act_kitting_v0", device="cpu")
-obs, info = env.reset(seed=123)
-pol.reset(seed=123)                 # clears the action-chunk queue: call at every episode start
-action = pol.act(obs)               # np.float32[6]; `info` is ignored (privileged)
+from policies.act import ACTPolicy
+pol = ACTPolicy("outputs/train/act_kitting_v0")    # output_dir, checkpoints/<step>, or pretrained_model; CUDA if available
+obs, info = env.reset(seed=s); pol.reset(seed=s)
+action = pol.act(obs)                               # float32[6], radians; info is ignored (privileged)
 ```
 
-The eval harness calls it as:
+- Images must be uint8 HxWx3 at the training size (240x320). A size mismatch raises an error instead of
+  silently resizing.
+- The wrapper sets `pretrained_backbone_weights=None` before building the model, so loading never downloads ResNet.
+- Options: `n_action_steps=` (re-plan more often than the chunk) and `temporal_ensemble_coeff=0.01` (the ACT
+  paper's smoothing, which forces re-planning every step).
+- Inference check with random inputs: `python -m policies.act.policy --checkpoint outputs/train/act_kitting_v0`.
 
-```bash
-python -m eval.run --policy act --checkpoint outputs/act/act_kitting_v0
-```
+Inference latency on the GB10 is not measured yet. On a 4-core CPU, full-size ACT took ~77 ms per chunk
+inference, too slow for temporal ensembling at 30 Hz. Re-measure on the Spark with the command above.
 
-Notes:
-* Normalization stats live in the saved processor files, not in the model; the wrapper loads them with
-  `lerobot.policies.make_pre_post_processors(..., pretrained_path=...)` and forces the device processor to the
-  wrapper's device, so a checkpoint trained on `cuda` loads on CPU.
-* The wrapper sets `pretrained_backbone_weights=None` before building the model (the saved weights replace the
-  backbone anyway), so loading never downloads ResNet weights.
-* ACT runs one forward pass every `n_action_steps` calls and serves the rest from its queue, so per-step cost on
-  CPU is uneven (one slow step, then fast ones).
+## What has been verified
+
+- LeRobot 0.7.1 CLI flags checked with `lerobot-train --help`.
+- `train.py --dry-run` prints the command above. Without a GPU, `train.py` and `--check` exit with the
+  "refusing to train on CPU" message.
+- The smoke-test pipeline passes in a cloud container with no GPU (`--device cpu`, which exists only to check
+  that the code runs end to end; it trains nothing useful). The wrapper's actions match LeRobot's own
+  preprocessor -> policy -> postprocessor path exactly.
+- **Not yet run on the Spark.** The ARM64 install and the GPU paths will be verified once the Spark is attached.
