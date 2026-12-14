@@ -15,6 +15,9 @@ from gymnasium import spaces
 from env import scene as S
 
 CONDITIONS = ["nominal", "new_positions", "distractor", "lighting_camera", "tray_offset"]
+# Harder, still seeded, conditions (added so the comparison separates policies; not in the original spec):
+HARD_CONDITIONS = ["clutter", "part_variants", "sensor_noise"]
+ALL_CONDITIONS = CONDITIONS + HARD_CONDITIONS
 CONTROL_HZ = 30
 SUBSTEPS = 20                       # physics at 600 Hz -> 20 substeps per 30 Hz control step
 TIMESTEP = 1.0 / (CONTROL_HZ * SUBSTEPS)
@@ -28,14 +31,16 @@ class KittingEnv(gym.Env):
     metadata = {"render_modes": ["rgb_array"], "render_fps": CONTROL_HZ}
 
     def __init__(self, condition: str = "nominal", seed: int | None = None, image_size=(240, 320),
-                 render_mode: str | None = "rgb_array", max_sim_seconds: float = 60.0, render_cameras: bool = True):
-        if condition not in CONDITIONS:
-            raise ValueError(f"unknown condition {condition!r}; expected one of {CONDITIONS}")
+                 render_mode: str | None = "rgb_array", max_sim_seconds: float = 60.0, render_cameras: bool = True,
+                 overhead_depth: bool = False):
+        if condition not in ALL_CONDITIONS:
+            raise ValueError(f"unknown condition {condition!r}; expected one of {ALL_CONDITIONS}")
         self.condition = condition
         self.render_mode = render_mode
         self.image_size = tuple(image_size)
         self.max_sim_seconds = float(max_sim_seconds)
         self.render_cameras = render_cameras
+        self.overhead_depth = overhead_depth
         self._seed = seed
 
         spec = S.build_spec()
@@ -69,15 +74,25 @@ class KittingEnv(gym.Env):
         self._nom_light_diffuse = m.light_diffuse.copy()
         self._nom_cam_pos = m.cam_pos.copy()
         self._nom_cam_quat = m.cam_quat.copy()
+        self._nom_geom_size = m.geom_size.copy()
+        self._nom_geom_rbound = m.geom_rbound.copy()
+        self._nom_geom_aabb = m.geom_aabb.copy()
+        self._nom_geom_rgba = m.geom_rgba.copy()
+        self._nom_body_mass = m.body_mass.copy()
+        self._nom_body_inertia = m.body_inertia.copy()
         self._overhead_cam = m.camera("overhead").id
         self._wrist_cam = m.camera("wrist").id
 
         H, W = self.image_size
-        self.observation_space = spaces.Dict({
+        obs_spaces = {
             "state": spaces.Box(-np.pi, np.pi, shape=(6,), dtype=np.float32),
             "overhead": spaces.Box(0, 255, shape=(H, W, 3), dtype=np.uint8),
             "wrist": spaces.Box(0, 255, shape=(H, W, 3), dtype=np.uint8),
-        })
+        }
+        if overhead_depth:
+            obs_spaces["overhead_depth"] = spaces.Box(0, 10, shape=(H, W), dtype=np.float32)
+        self.observation_space = spaces.Dict(obs_spaces)
+        self._depth_renderer = None
         self.action_space = spaces.Box(self.ctrl_lo, self.ctrl_hi, dtype=np.float32)
         self._renderer = None
         self.rng = np.random.default_rng(seed)
@@ -87,6 +102,15 @@ class KittingEnv(gym.Env):
         self._target_count = len(S.PART_TYPES)
 
     # ------------------------------------------------------------------ helpers
+    def part_size(self, i: int) -> np.ndarray:
+        """Current MuJoCo half-sizes of part i (box: hx,hy,hz; cylinder: r, half-height, 0). Varies per episode
+        under `part_variants`; equals PartType.size otherwise."""
+        return self.model.geom_size[self.part_geom[i]].copy()
+
+    def part_half_height(self, i: int) -> float:
+        sz = self.part_size(i)
+        return float(sz[2] if self.part_types[i].geom == "box" else sz[1])
+
     def _is_descendant(self, b: int, root: int) -> bool:
         while b > 0:
             if b == root:
@@ -109,8 +133,10 @@ class KittingEnv(gym.Env):
         da = self.part_dadr[i]
         self.data.qvel[da:da + 6] = 0
 
-    def _sample_source_positions(self, n: int, widened: bool, avoid=()) -> list[np.ndarray]:
+    def _sample_source_positions(self, n: int, widened: bool, avoid=(), clutter: bool = False) -> list[np.ndarray]:
         c, h = S.SOURCE_CENTER, S.SOURCE_HALF
+        if clutter:   # parts clustered and nearly touching (centres 3.0-3.6 cm apart)
+            h = np.array([0.025, 0.025])
         for _attempt in range(500):          # restart the whole set if greedy placement gets stuck
             pts: list[np.ndarray] = []
             for _ in range(200):
@@ -126,6 +152,8 @@ class KittingEnv(gym.Env):
                 else:
                     p = c + self.rng.uniform(-1, 1, 2) * h
                 sep = MIN_PART_SEP if n <= self._target_count else 0.05
+                if clutter:
+                    sep = 0.030
                 if all(np.linalg.norm(p - q) > sep for q in list(pts) + list(avoid)):
                     pts.append(p)
             if len(pts) == n:
@@ -141,7 +169,31 @@ class KittingEnv(gym.Env):
         m.light_diffuse[:] = self._nom_light_diffuse
         m.cam_pos[:] = self._nom_cam_pos
         m.cam_quat[:] = self._nom_cam_quat
+        m.geom_size[:] = self._nom_geom_size
+        m.geom_rbound[:] = self._nom_geom_rbound
+        m.geom_aabb[:] = self._nom_geom_aabb
+        m.geom_rgba[:] = self._nom_geom_rgba
+        m.body_mass[:] = self._nom_body_mass
+        m.body_inertia[:] = self._nom_body_inertia
         self.distractor_active = self.condition == "distractor"
+
+        if self.condition == "part_variants":
+            # unfamiliar part variants: each target part scaled 0.85-1.15x (width capped to fit the gripper),
+            # colour shifted within its colour family, mass scaled with volume
+            for i in range(self._target_count):
+                g, b = self.part_geom[i], self.part_body[i]
+                k = rng.uniform(0.85, 1.15)
+                if self.part_types[i].geom == "box":
+                    k = min(k, 0.0145 / max(m.geom_size[g][:2]))
+                else:
+                    k = min(k, 0.0135 / m.geom_size[g][0])
+                m.geom_size[g] *= k
+                m.geom_rbound[g] *= k
+                m.geom_aabb[g][3:] *= k
+                m.body_mass[b] *= k ** 3
+                m.body_inertia[b] *= k ** 5
+                rgb = m.geom_rgba[g][:3] + rng.uniform(-0.15, 0.15, 3)
+                m.geom_rgba[g][:3] = np.clip(rgb, 0, 1)
 
         if self.condition == "tray_offset":
             ang = rng.uniform(0, 2 * np.pi)
@@ -162,12 +214,13 @@ class KittingEnv(gym.Env):
 
     def _place_parts(self):
         n = self._target_count + (1 if self.distractor_active else 0)
-        pts = self._sample_source_positions(n, widened=self.condition == "new_positions")
+        pts = self._sample_source_positions(n, widened=self.condition == "new_positions",
+                                            clutter=self.condition == "clutter")
         for i in range(len(self.part_names)):
             if i < self._target_count or (i == self._target_count and self.distractor_active):
                 p = pts[i]
                 pt = self.part_types[i]
-                self._set_part_pose(i, [p[0], p[1], S.TABLE_TOP_Z + pt.half_height + 0.0005],
+                self._set_part_pose(i, [p[0], p[1], S.TABLE_TOP_Z + self.part_half_height(i) + 0.0005],
                                     yaw=self.rng.uniform(-np.pi, np.pi))
             else:
                 self._set_part_pose(i, S.PARK_POS + np.array([0.1 * i, 0, 0]))
@@ -214,10 +267,11 @@ class KittingEnv(gym.Env):
         resetting the arm or the clock. Returns the fresh info dict."""
         tcp = self.data.site_xpos[self.tcp_site][:2]
         n = self._target_count + (1 if self.distractor_active else 0)
-        pts = self._sample_source_positions(n, widened=self.condition == "new_positions", avoid=[tcp])
+        pts = self._sample_source_positions(n, widened=self.condition == "new_positions", avoid=[tcp],
+                                            clutter=self.condition == "clutter")
         for i in range(n):
             pt = self.part_types[i]
-            self._set_part_pose(i, [pts[i][0], pts[i][1], S.TABLE_TOP_Z + pt.half_height + 0.0005],
+            self._set_part_pose(i, [pts[i][0], pts[i][1], S.TABLE_TOP_Z + self.part_half_height(i) + 0.0005],
                                 yaw=self.rng.uniform(-np.pi, np.pi))
         mujoco.mj_forward(self.model, self.data)
         return self._get_info(grasp_attempted=False)
@@ -226,9 +280,10 @@ class KittingEnv(gym.Env):
         return self._render_cam("overhead")
 
     def close(self):
-        if self._renderer is not None:
-            self._renderer.close()
-            self._renderer = None
+        for r in (self._renderer, self._depth_renderer):
+            if r is not None:
+                r.close()
+        self._renderer = self._depth_renderer = None
 
     # ------------------------------------------------------------------ observation / info
     def _render_cam(self, cam: str) -> np.ndarray:
@@ -238,13 +293,45 @@ class KittingEnv(gym.Env):
         self._renderer.update_scene(self.data, camera=cam)
         return self._renderer.render().copy()
 
+    def _render_depth(self) -> np.ndarray:
+        if self._depth_renderer is None:
+            H, W = self.image_size
+            self._depth_renderer = mujoco.Renderer(self.model, H, W)
+            self._depth_renderer.enable_depth_rendering()
+        self._depth_renderer.update_scene(self.data, camera="overhead")
+        return self._depth_renderer.render().astype(np.float32).copy()   # metres along the optical axis
+
     def _get_obs(self) -> dict:
         state = self.data.qpos[self.joint_qadr].astype(np.float32)
-        if self.render_cameras:
-            return {"state": state, "overhead": self._render_cam("overhead"), "wrist": self._render_cam("wrist")}
         H, W = self.image_size
-        z = np.zeros((H, W, 3), np.uint8)
-        return {"state": state, "overhead": z, "wrist": z}
+        if self.render_cameras:
+            obs = {"state": state, "overhead": self._render_cam("overhead"), "wrist": self._render_cam("wrist")}
+            if self.overhead_depth:
+                obs["overhead_depth"] = self._render_depth()
+        else:
+            z = np.zeros((H, W, 3), np.uint8)
+            obs = {"state": state, "overhead": z, "wrist": z}
+            if self.overhead_depth:
+                obs["overhead_depth"] = np.zeros((H, W), np.float32)
+        if self.condition == "sensor_noise":
+            obs = self._add_sensor_noise(obs)
+        return obs
+
+    def _add_sensor_noise(self, obs: dict) -> dict:
+        """Seeded sensor noise: RGB gaussian (sigma 8/255) + per-frame gain jitter, depth gaussian (2 mm) with 1%
+        dropouts (0 = no return, as on real depth cameras), joint encoder noise (sigma 0.003 rad)."""
+        rng = self.rng
+        obs = dict(obs)
+        obs["state"] = (obs["state"] + rng.normal(0, 0.003, 6)).astype(np.float32)
+        if self.render_cameras:
+            for k in ("overhead", "wrist"):
+                img = obs[k].astype(np.float32) * rng.uniform(0.9, 1.1) + rng.normal(0, 8, obs[k].shape)
+                obs[k] = np.clip(img, 0, 255).astype(np.uint8)
+            if "overhead_depth" in obs:
+                d = obs["overhead_depth"] + rng.normal(0, 0.002, obs["overhead_depth"].shape).astype(np.float32)
+                d[rng.random(d.shape) < 0.01] = 0.0
+                obs["overhead_depth"] = d
+        return obs
 
     def _arm_collision(self) -> bool:
         """Arm (excluding finger pads touching a part) in contact with table/tray/floor or with a part
@@ -277,7 +364,7 @@ class KittingEnv(gym.Env):
         for g, pads in touching.items():
             if len(pads) == 2:
                 i = self.part_geom.index(g)
-                if self.data.xpos[self.part_body[i]][2] > S.TABLE_TOP_Z + self.part_types[i].half_height + 0.003:
+                if self.data.xpos[self.part_body[i]][2] > S.TABLE_TOP_Z + self.part_half_height(i) + 0.003:
                     return i
         return None
 
@@ -295,10 +382,10 @@ class KittingEnv(gym.Env):
         R = self.data.xmat[self.part_body[i]].reshape(3, 3)
         if pt.geom == "cylinder":
             upright = abs(R[2, 2]) > 0.9
-            half_z = pt.size[1]
+            half_z = self.part_size(i)[1]
         else:
             upright = np.max(np.abs(R[2])) > 0.9          # any face down is fine for a box
-            half_z = float(np.abs(R[2]) @ np.array(pt.size))
+            half_z = float(np.abs(R[2]) @ self.part_size(i))
         resting = abs(p[2] - (slots[k, 2] + half_z)) < 0.004
         centred = np.all(np.abs(rel[k]) < inner - 0.004)
         vel = np.linalg.norm(self.data.qvel[self.part_dadr[i]:self.part_dadr[i] + 3])
@@ -342,6 +429,7 @@ class KittingEnv(gym.Env):
 
 def make_env(condition: str = "nominal", seed: int | None = None, image_size=(240, 320),
              render_mode: str | None = "rgb_array", max_sim_seconds: float = 60.0,
-             render_cameras: bool = True) -> KittingEnv:
+             render_cameras: bool = True, overhead_depth: bool = False) -> KittingEnv:
     return KittingEnv(condition=condition, seed=seed, image_size=image_size, render_mode=render_mode,
-                      max_sim_seconds=max_sim_seconds, render_cameras=render_cameras)
+                      max_sim_seconds=max_sim_seconds, render_cameras=render_cameras,
+                      overhead_depth=overhead_depth)
