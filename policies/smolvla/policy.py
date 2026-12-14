@@ -1,4 +1,4 @@
-"""Run a fine-tuned LeRobot SmolVLA checkpoint on CPU, one env step at a time, for eval/.
+"""Run a fine-tuned LeRobot SmolVLA checkpoint one env step at a time, for eval/ (GPU if present, else CPU).
 
     from policies.smolvla import SmolVLAPolicy
 
@@ -20,7 +20,7 @@ instructions.py are for a language ablation.
 Inference is stochastic (flow matching starts from Gaussian noise). `reset(seed)` seeds torch so a seeded
 episode is reproducible on the same machine.
 
-    python -m policies.smolvla.policy --checkpoint <ckpt> --steps 60      # CPU latency check on fake obs
+    python -m policies.smolvla.policy --checkpoint <ckpt> --steps 60 [--device cpu]   # latency check, fake obs
 """
 
 from __future__ import annotations
@@ -58,7 +58,8 @@ class SmolVLAPolicyWrapper:
 
     Args:
         checkpoint: training output_dir, checkpoints/<step>, or pretrained_model dir.
-        device: "cpu" by default (the eval laptop has no GPU).
+        device: "auto" (CUDA if present, e.g. on the DGX Spark, else CPU). Pass "cpu" to measure the
+            deployment-style CPU latency for the report.
         task_id / instruction: language instruction; `instruction` wins if both are given.
         n_action_steps: actions executed per inference call (<= chunk_size, default 50). Lower = re-plan
             more often, more CPU per second of control.
@@ -68,7 +69,7 @@ class SmolVLAPolicyWrapper:
     def __init__(
         self,
         checkpoint: str | Path,
-        device: str = "cpu",
+        device: str = "auto",
         task_id: str = DEFAULT_TASK_ID,
         instruction: str | None = None,
         n_action_steps: int | None = None,
@@ -79,6 +80,8 @@ class SmolVLAPolicyWrapper:
         from lerobot.policies.smolvla.modeling_smolvla import SmolVLAPolicy
 
         self.checkpoint_dir = resolve_checkpoint_dir(checkpoint)
+        if device == "auto":
+            device = "cuda" if torch.cuda.is_available() else "cpu"
         self.device = torch.device(device)
         self.instruction = instruction if instruction is not None else task_instruction(task_id)
 
@@ -210,15 +213,16 @@ def fake_obs(wrapper: SmolVLAPolicyWrapper, rng: np.random.Generator, hw=(240, 3
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description="CPU latency check for a SmolVLA checkpoint (fake observations)")
+    p = argparse.ArgumentParser(description="Latency check for a SmolVLA checkpoint (fake observations)")
     p.add_argument("--checkpoint", required=True)
+    p.add_argument("--device", default="auto", help="auto | cuda | cpu (cpu = station-style deployment cost)")
     p.add_argument("--steps", type=int, default=60)
     p.add_argument("--n-action-steps", type=int, default=None)
     p.add_argument("--num-denoise-steps", type=int, default=None)
     p.add_argument("--seed", type=int, default=0)
     a = p.parse_args()
 
-    w = SmolVLAPolicyWrapper(a.checkpoint, n_action_steps=a.n_action_steps, num_denoise_steps=a.num_denoise_steps)
+    w = SmolVLAPolicyWrapper(a.checkpoint, device=a.device, n_action_steps=a.n_action_steps, num_denoise_steps=a.num_denoise_steps)
     print(w.info)
     rng = np.random.default_rng(a.seed)
     w.reset(seed=a.seed)

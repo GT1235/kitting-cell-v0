@@ -4,7 +4,7 @@ The real fine-tune starts from the pretrained checkpoint with `--policy.path=ler
 our camera names onto the base model's (`camera1`, `camera2`, `camera3`) with `--rename_map`. This script
 writes a checkpoint with the same *shape*: SmolVLA config, three `camera*` inputs, state/action of 6, saved
 pre/post-processors, but built on the tiny random VLM from `make_tiny_vlm.py`. Fine-tuning from it runs the
-exact code path the Colab run takes (from_pretrained, rename map, dataset stats override), on CPU in seconds.
+exact code path the Spark run takes (from_pretrained, rename map, dataset stats override) in seconds.
 
     python -m policies.smolvla.make_tiny_base --out /tmp/tiny_smolvla_base [--vlm /tmp/tiny_smolvlm]
 """
@@ -15,7 +15,7 @@ import argparse
 from pathlib import Path
 
 BASE_CAMERAS = ("camera1", "camera2", "camera3")
-# Small enough to train a few CPU steps; same structure as the base model.
+# Small enough for a few-step code check; same structure as the base model.
 TINY_POLICY = dict(
     chunk_size=10,
     n_action_steps=10,

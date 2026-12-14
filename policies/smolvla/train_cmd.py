@@ -1,10 +1,10 @@
 """Single source of truth for the SmolVLA `lerobot-train` command (LeRobot 0.7.1).
 
-The Colab notebook, the demo-count sweep and the CPU smoke test all build their command here, so the flags
-verified locally are the flags that run on the GPU.
+The DGX Spark sweep (sweep.py), the fallback Colab notebook and the smoke test all build their command
+here, so the flags verified by the smoke test are the flags that run on the GPU.
 
-    python -m policies.smolvla.train_cmd --dataset-root /content/datasets/kitting_expert_v0 \
-        --output-dir /content/out --num-demos 50
+    python -m policies.smolvla.train_cmd --dataset-root datasets/kitting_expert_v0 \
+        --output-dir outputs/smolvla/smolvla_n050 --num-demos 50
 prints the full command.
 
 What the flags do (checked against lerobot 0.7.1 source and the LeRobot SmolVLA docs):
@@ -35,7 +35,8 @@ RENAME_MAP = {
     "observation.images.wrist": "observation.images.camera2",
 }
 
-# LeRobot's documented fine-tune: 20k steps at batch 64 (~4 h on one A100).
+# LeRobot's documented fine-tune: 20k steps at batch 64. On a DGX Spark that took ~30 h in Arm's SO-101
+# guide; see README for the sweep budget.
 DEFAULT_STEPS = 20_000
 DEFAULT_BATCH = 64
 
@@ -62,7 +63,7 @@ def build_train_cmd(
     save_freq: int = 5_000,
     log_freq: int = 200,
     device: str = "cuda",
-    num_workers: int = 4,
+    num_workers: int = 8,
     seed: int = 1000,
     empty_cameras: int = 1,
     use_amp: bool = False,

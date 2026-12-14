@@ -4,14 +4,14 @@ SmolVLA builds its backbone from `vlm_model_name` (default `HuggingFaceTB/SmolVL
 it reads the VLM's config, processor and tokenizer from the Hugging Face Hub even when it is not loading
 weights. That makes every SmolVLA code path need the network. This script writes a folder with the same
 *structure* (SmolVLM config, SmolVLM processor, a tokenizer with SmolVLM's special image tokens) but a few
-thousand parameters, so the smoke test can run the real LeRobot SmolVLA code on CPU, offline:
+thousand parameters, so the smoke test can run the real LeRobot SmolVLA code offline:
 
     python -m policies.smolvla.make_tiny_vlm --out /tmp/tiny_smolvlm
     lerobot-train --policy.type=smolvla --policy.vlm_model_name=/tmp/tiny_smolvlm --policy.load_vlm_weights=false ...
 
 The tokenizer is a word-level vocabulary built from the instruction strings in `instructions.py` plus a
 fallback `[UNK]`. It exercises the tokenize -> pad -> attention-mask path, not language understanding.
-Never use this folder for a real run; on Colab the real SmolVLA base checkpoint is used.
+Never use this folder for a real run; the Spark sweep uses the real SmolVLA base checkpoint.
 """
 
 from __future__ import annotations

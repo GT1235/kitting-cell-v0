@@ -1,14 +1,17 @@
 """Demo-count sweep: fine-tune SmolVLA on 25 / 50 / 100 / 200 expert demos (data-efficiency curve).
 
+Primary target: the DGX Spark (CUDA). Training refuses to start without a CUDA GPU.
+
 Every run gets the same steps, batch size, seed and base model; only the number of episodes changes
 (nested subsets, see train_cmd.episode_subset). eval/ then scores each checkpoint, which gives
 success-rate-vs-demos for SmolVLA to plot next to ACT.
 
-    python -m policies.smolvla.sweep --dataset-root datasets/kitting_expert_v0 --output-root runs/smolvla \
+    python -m policies.smolvla.sweep --dataset-root datasets/kitting_expert_v0 --output-root outputs/smolvla \
         [--demos 25 50 100 200] [--steps 20000] [--batch-size 64] [--run]
 
 Without --run it prints the commands and writes `<output-root>/sweep_manifest.json` (what eval/ reads to find
-the checkpoints). With --run it trains them one after another, skipping runs that already finished.
+the checkpoints). With --run it trains them one after another on the GPU: finished runs are skipped and an interrupted run
+resumes from its last checkpoint, so after a crash or reboot just run the same command again.
 """
 
 from __future__ import annotations
@@ -49,7 +52,14 @@ def plan(
 
 
 def is_done(output_dir: str | Path) -> bool:
-    return (Path(output_dir) / "checkpoints" / "last" / "pretrained_model" / "model.safetensors").is_file()
+    """True once the last checkpoint is at the run's final step (an interrupted run has a checkpoint too)."""
+    last = Path(output_dir) / "checkpoints" / "last"
+    try:
+        step = json.loads((last / "training_state" / "training_step.json").read_text())["step"]
+        total = json.loads((last / "pretrained_model" / "train_config.json").read_text())["steps"]
+    except (FileNotFoundError, KeyError, json.JSONDecodeError):
+        return False
+    return (last / "pretrained_model" / "model.safetensors").is_file() and step >= total
 
 
 def write_manifest(runs: list[dict], output_root: str | Path, meta: dict) -> Path:
@@ -61,6 +71,36 @@ def write_manifest(runs: list[dict], output_root: str | Path, meta: dict) -> Pat
                  for r in runs],
     }, indent=2))
     return path
+
+
+def resume_cmd(output_dir: str | Path) -> list[str] | None:
+    """Command that resumes an interrupted run, or None if there is no checkpoint to resume from."""
+    cfg = Path(output_dir) / "checkpoints" / "last" / "pretrained_model" / "train_config.json"
+    return ["lerobot-train", f"--config_path={cfg}", "--resume=true"] if cfg.is_file() else None
+
+
+def next_cmd(run: dict) -> list[str] | None:
+    """What to run for this sweep point: None if done, resume if interrupted, else the fresh command."""
+    if is_done(run["output_dir"]):
+        return None
+    cmd = resume_cmd(run["output_dir"])
+    if cmd:
+        return cmd
+    if Path(run["output_dir"]).exists():
+        raise FileExistsError(f"{run['output_dir']} exists but has no checkpoint to resume; delete it and re-run")
+    return run["cmd"]
+
+
+def require_cuda() -> None:
+    """Real training runs only on a CUDA GPU (the DGX Spark). No CPU fallback, on purpose."""
+    import torch
+
+    if not torch.cuda.is_available():
+        raise SystemExit(
+            "No CUDA GPU visible. SmolVLA training runs on the DGX Spark only; see policies/smolvla/README.md "
+            "(setup_spark.sh). On the Spark, check `nvidia-smi` and that torch is a CUDA build."
+        )
+    print(f"GPU: {torch.cuda.get_device_name(0)} | torch {torch.__version__}")
 
 
 def count_episodes(dataset_repo_id: str, dataset_root: str | None) -> int:
@@ -78,21 +118,26 @@ def main() -> None:
     p.add_argument("--policy-path", default=BASE_MODEL)
     p.add_argument("--steps", type=int, default=DEFAULT_STEPS)
     p.add_argument("--batch-size", type=int, default=DEFAULT_BATCH)
-    p.add_argument("--device", default="cuda")
-    p.add_argument("--run", action="store_true", help="train the runs (otherwise just print)")
+    p.add_argument("--num-workers", type=int, default=8, help="dataloader workers (video decoding runs on the CPU cores)")
+    p.add_argument("--use-amp", action="store_true", help="mixed precision; try it on the Spark if runs are slow")
+    p.add_argument("--run", action="store_true", help="train the runs on the GPU (otherwise just print)")
     a = p.parse_args()
 
     n_eps = count_episodes(a.dataset_repo_id, a.dataset_root)
     runs = plan(dataset_repo_id=a.dataset_repo_id, dataset_root=a.dataset_root, output_root=a.output_root,
                 demos=tuple(a.demos), available_episodes=n_eps, policy_path=a.policy_path, steps=a.steps,
-                batch_size=a.batch_size, device=a.device)
-    meta = {"policy_path": a.policy_path, "steps": a.steps, "batch_size": a.batch_size,
+                batch_size=a.batch_size, device="cuda", num_workers=a.num_workers, use_amp=a.use_amp)
+    meta = {"policy_path": a.policy_path, "steps": a.steps, "batch_size": a.batch_size, "use_amp": a.use_amp,
             "dataset_repo_id": a.dataset_repo_id, "dataset_episodes": n_eps}
+    if a.run:
+        require_cuda()
     for r in runs:
-        status = "done" if is_done(r["output_dir"]) else "todo"
-        print(f"[{status}] {r['run']}: {shlex.join(r['cmd'])}")
-        if a.run and status == "todo":
-            subprocess.run(r["cmd"], check=True)
+        cmd = next_cmd(r)
+        status = "done" if cmd is None else ("resume" if cmd is not r["cmd"] else "todo")
+        print(f"[{status}] {r['run']}: {shlex.join(cmd or r['cmd'])}")
+        if a.run and cmd is not None:
+            subprocess.run(cmd, check=True)
+            write_manifest(runs, a.output_root, meta)
     print("manifest:", write_manifest(runs, a.output_root, meta))
 
 
