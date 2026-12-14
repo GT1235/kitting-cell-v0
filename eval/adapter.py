@@ -52,6 +52,9 @@ def make_env(condition: str, seed: int, stub: bool, max_sim_seconds: float, imag
         from .stub_env import StubKittingEnv
         return StubKittingEnv(condition, max_sim_seconds=max_sim_seconds, images_in_obs=images_in_obs)
     envpkg = importlib.import_module("env")
+    if condition not in getattr(envpkg, "CONDITIONS", [condition]):
+        raise SystemExit(f"env/ does not implement condition '{condition}' yet "
+                         f"(frozen in eval/splits.py; requested from env/ in docs/STATUS.md)")
     try:
         return envpkg.make_env(condition=condition, seed=seed, render_mode="rgb_array",
                                max_sim_seconds=max_sim_seconds, render_cameras=render_cameras)
