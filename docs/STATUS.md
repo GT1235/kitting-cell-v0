@@ -10,7 +10,7 @@ Legend: ✅ done (done-when command was run and passed) · 🟡 in progress · �
 | 1 | Env | `env/` | ✅ | `python -m env.smoke_test` loads the scene, steps 200 random actions, saves `env/smoke_out/overhead.png` + `wrist.png` |
 | 2 | Hardware diagnostic | `hardware/` | ⛔ dropped (Gauri already diagnosed the arm: shoulder servo is broken) | n/a, `hardware/` is a placeholder |
 | 3 | Docs + repo | `docs/`, root | ✅ | `ls docs/STATUS.md docs/WHAT_BROKE.md README.md .gitignore` |
-| 4 | Expert + demos | `expert/` | 🟡 | `python -m expert.evaluate --episodes 50` prints success ≥ 90% on nominal; `python -m expert.generate --num-demos 200` writes a LeRobotDataset that `python -m expert.check_dataset` loads |
+| 4 | Expert + demos | `expert/` | 🟡 expert ✅ 48/50 = 96% nominal; 200-demo dataset generating | `python -m expert.evaluate --episodes 50` prints success ≥ 90% on nominal; `python -m expert.generate --num-demos 200` writes a LeRobotDataset that `python -m expert.check_dataset` loads |
 | 5 | Eval harness | `eval/` | 🟡 (PR #3) | `python -m eval.run --policy expert` writes `eval/results/*.csv`, `eval/plots/*.png`, and ≥2 videos in `eval/videos/` |
 | 6 | ACT (DGX Spark training + local wrapper) | `policies/act/` | 🟡 (merged; retargeting Colab → DGX Spark) | `python -m policies.act.smoke_test` (wrapper/CLI plumbing check only) and a real `lerobot-train` run **on the DGX Spark GPU**. No CPU or Colab training. |
 | 7 | Coded baseline | `policies/coded/` | ⬜ (Phase 3) | `python -m eval.run --policy coded --conditions nominal` prints a success rate |

@@ -43,7 +43,9 @@ def episode_plan(k: int, recovery_frac: float) -> dict:
 
 
 def worker(args) -> dict:
-    shard_idx, n_workers, quota, start_id, recovery_frac, root, h, w, max_steps = args
+    import os
+    os.environ.setdefault("LP_NUM_THREADS", "1")   # one software-GL thread per worker (Mesa llvmpipe)
+    shard_idx, n_workers, quota, start_id, recovery_frac, root, h, w, max_steps, vcodec = args
     from env import TASK, make_env  # noqa: import inside worker (sets MUJOCO_GL before mujoco loads)
     from expert.scripted_expert import ScriptedExpert
     from lerobot.datasets import LeRobotDataset
@@ -51,8 +53,10 @@ def worker(args) -> dict:
     shard_root = Path(root).parent / f"_{Path(root).name}_shard{shard_idx}"
     if shard_root.exists():
         shutil.rmtree(shard_root)
+    from lerobot.configs.video import RGBEncoderConfig
     ds = LeRobotDataset.create(repo_id=f"{REPO_ID}_shard{shard_idx}", fps=30, features=features(h, w),
-                               root=shard_root, robot_type="so101_sim", use_videos=True)
+                               root=shard_root, robot_type="so101_sim", use_videos=True,
+                               rgb_encoder=RGBEncoderConfig(vcodec=vcodec))
     env = make_env("nominal", image_size=(h, w))
     log = []
     kept, k = 0, start_id + shard_idx
@@ -62,6 +66,7 @@ def worker(args) -> dict:
                              recovery_prob=plan["recovery_prob"])
         obs, info = env.reset(seed=plan["seed"])
         pol.reset(plan["seed"])
+        t_sim = time.time()
         frames, tail = [], None
         for _ in range(max_steps):
             a_exec = pol.act(obs, info)
@@ -78,6 +83,7 @@ def worker(args) -> dict:
             if trunc:
                 break
         ok = info["success"]
+        t_sim, t_enc = time.time() - t_sim, time.time()
         if ok:
             for fr in frames:
                 ds.add_frame(fr)
@@ -86,7 +92,7 @@ def worker(args) -> dict:
         log.append({"demo": k, "kind": plan["kind"], "success": bool(ok), "frames": len(frames),
                     "recoveries": pol.recoveries})
         print(f"[shard {shard_idx}] demo {k} {plan['kind']:8s} success={ok} frames={len(frames)} "
-              f"recoveries={pol.recoveries}", flush=True)
+              f"recoveries={pol.recoveries} sim+render {t_sim:.0f}s encode {time.time() - t_enc:.0f}s", flush=True)
         k += n_workers
         if k > start_id + 50 * (quota + 5) * n_workers:
             raise RuntimeError("expert keeps failing; aborting shard")
@@ -101,7 +107,9 @@ def main():
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--recovery-frac", type=float, default=0.3)
     ap.add_argument("--image-size", type=int, nargs=2, default=[240, 320])
-    ap.add_argument("--max-steps", type=int, default=1800)
+    ap.add_argument("--max-steps", type=int, default=900, help="30 s cap; failed demos are dropped anyway")
+    ap.add_argument("--vcodec", default="h264", help="video codec (h264 encodes ~much faster than LeRobot's "
+                    "default libsvtav1 on CPU; both decode with torchcodec/pyav)")
     ap.add_argument("--start-id", type=int, default=0, help="first demo index (= env seed); eval uses >= 10000")
     args = ap.parse_args()
     t0 = time.time()
@@ -109,8 +117,8 @@ def main():
     # Each worker takes demo ids start+i, start+i+W, ... and keeps going until it has its quota of successes.
     quotas = [args.num_demos // args.workers + (1 if i < args.num_demos % args.workers else 0)
               for i in range(args.workers)]
-    jobs = [(i, args.workers, quotas[i], args.start_id, args.recovery_frac, str(args.root), h, w, args.max_steps)
-            for i in range(args.workers)]
+    jobs = [(i, args.workers, quotas[i], args.start_id, args.recovery_frac, str(args.root), h, w, args.max_steps,
+             args.vcodec) for i in range(args.workers)]
     with ProcessPoolExecutor(args.workers) as pool:
         results = list(pool.map(worker, jobs))
 

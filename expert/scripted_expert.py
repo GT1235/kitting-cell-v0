@@ -22,6 +22,7 @@ GRIP_OPEN = 0.5
 GRIP_RELEASE = 0.45
 GRIP_CLOSED = -0.17
 SPEED_FAST = 0.25       # m/s
+MAX_ATTEMPTS = 5        # picks per part before the expert gives up on it
 SETTLE_TOL = 0.006      # m; actual TCP must be this close to a waypoint before moving on
 SPEED_SLOW = 0.08       # m/s near the part / slot
 
@@ -65,6 +66,8 @@ class ScriptedExpert:
         self.recoveries = 0
         self.done = False
         self._noise_state = np.zeros(5)
+        self.attempts: dict[int, int] = {}       # pick attempts per part since it last moved a lot
+        self._last_seen: dict[int, np.ndarray] = {}
 
     def act(self, obs, info=None) -> np.ndarray:
         e = self.env
@@ -188,7 +191,17 @@ class ScriptedExpert:
 
     def _make_plan(self, info: dict):
         e = self.env
-        todo = [p for p in info["parts"] if not p["is_distractor"] and not self._part_done(p) and p["on_table"]]
+        for p in info["parts"]:
+            last = self._last_seen.get(p["id"])
+            if last is not None and np.linalg.norm(p["pos"][:2] - last[:2]) > 0.06 and not p["held"]:
+                self.attempts[p["id"]] = 0           # part was respawned / moved far: fresh budget
+            self._last_seen[p["id"]] = p["pos"].copy()
+            if self._part_done(p):
+                self.attempts[p["id"]] = 0
+        # give up on a part after MAX_ATTEMPTS picks (e.g. a cylinder tipped onto its side can't be re-stood
+        # with a top-down grasp): it stays as a failure instead of an endless retry loop
+        todo = [p for p in info["parts"] if not p["is_distractor"] and not self._part_done(p) and p["on_table"]
+                and self.attempts.get(p["id"], 0) < MAX_ATTEMPTS]
         if not todo:
             if not self.done:
                 tcp, _ = self._tcp()
@@ -208,6 +221,7 @@ class ScriptedExpert:
         if slot is None:
             self.plan = [self._seg(joints=HOME_QPOS.copy(), speed=1.0, hold=1)]
             return
+        self.attempts[i] = self.attempts.get(i, 0) + 1
         self.active_part, self.target_slot = i, slot
         self.place_yaw = None
         pos, _ = self._part_pose(i)
