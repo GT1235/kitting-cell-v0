@@ -83,5 +83,19 @@ Expert: `from expert import ScriptedExpert; pol = ScriptedExpert(env)` (reads pr
 - Training: **DGX Spark only** (aarch64, CUDA). No CPU training, no Colab.
 - Sim, demo generation, eval and the CPU inference wrapper run anywhere (laptop or Spark).
 
+### Seed ranges (frozen in `eval/splits.py`; everyone must respect them)
+- `0 – 999,999`: training only (expert demos, DAgger rollouts, validation, tuning). **Never generate data at seeds ≥ 1,000,000.**
+- `1,000,000+`: eval dev split · `1,500,000+`: eval hard split · `2,000,000+`: eval heldout split · `3,000,000`: eval long run.
+- `eval/` refuses to run if an eval seed is in the training range or in any `datasets/*/generation_log.json`.
+
+### Eval splits
+- **dev**: the 5 `CONDITIONS` above. Tune against these.
+- **hard**: env's `HARD_CONDITIONS` (`clutter`, `part_variants`, `sensor_noise`). Tunable like dev.
+- **heldout** (frozen 2026-12-14, nobody tunes against it): `depth_noise`, `same_color_distractor`, `touching_parts`,
+  `lying_cylinder`, `size_variation`, `color_shift`, `tray_rotated`. Definitions in `eval/splits.py`.
+
 ## Requests between workstreams
+- ~~eval → env: implement the 7 heldout conditions~~ done (main 23bd6d9).
+- **eval → expert / dagger**: keep every training seed below 1,000,000 (expert `--start-id` help updated). DAgger:
+  record rollout seeds in your dataset's `generation_log.json` (`episodes[].seed`) so eval's overlap check covers them.
 _(none yet)_
