@@ -19,7 +19,7 @@ Every real problem hit while building Kitting Cell v0, and how it was fixed. New
 - Cause: stateful expert; labels depend on its plan phase, not only on sim state.
 - Fix: `dagger/relabel.py` shadow expert: resync the command when it is > 0.15 rad off the measured joints (expert's own lag is < 0.09 rad on 99% of steps; a one-off IK branch jump at the first move reaches 0.6 rad), and re-plan from the current state when the plan phase contradicts what is held / where the part is.
 - Follow-up: after the expert gained a 5-attempts-per-part budget, the relabeler's forced re-plans used it up (shadow disagreed on 17% of steps, recovery 4/10). Fix: forced re-plans give the attempt back. A carry re-plan from a weird arm pose (part lifted to 34 cm) stalled the Cartesian servo; fix: go through a joint-space pre-place pose.
-- Verified by: `python -m dagger.check_relabel --episodes 30 --bursts 3`: shadow differs from the expert by > 0.05 rad on 2.4% of steps; driving on the labels through three random bad-policy bursts per episode succeeds 21/30 (expert alone, unperturbed: 26/30).
+- Verified by: `python -m dagger.check_relabel --episodes 30 --bursts 3`: shadow differs from the expert by > 0.05 rad on 2.4% of steps; driving on the labels through three random bad-policy bursts per episode succeeds 23/30 (expert alone, unperturbed: 30/30; re-run on main @ a5f77ab).
 
 ### MuJoCo EGL rendering needs libegl1 on a bare Linux box  (2026-12-14, dagger)
 - Symptom: `ImportError: ... PyOpenGL found no EGL library` from `python -m env.smoke_test` in a fresh Linux container.

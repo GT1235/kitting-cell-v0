@@ -69,21 +69,21 @@ every step, before asking it for a label:
 ACT never sees the label or `info`; the env is stepped with ACT's action (or the expert's with probability
 `--beta`, default 0 = pure on-policy states, the usual first DAgger round).
 
-Measured with `python -m dagger.check_relabel --episodes 30 --bursts 3` (nominal, expert from main @ 96dc062):
+Measured with `python -m dagger.check_relabel --episodes 30 --bursts 3` (nominal, expert from main @ a5f77ab):
 
 | Check | Result |
 |---|---|
-| Expert alone, unperturbed (30 seeds) | 26/30 success |
+| Expert alone, unperturbed (30 seeds) | 30/30 success |
 | Shadow vs expert, expert driving | identical label on the median step; differs by > 0.05 rad on 2.4% of steps |
-| Relabeler driving, with three 1–2 s random bad-policy bursts per episode | 21/30 success, 2.6/3 parts placed on average |
+| Relabeler driving, with three 1–2 s random bad-policy bursts per episode | 23/30 success, 2.6/3 parts placed on average |
 
-With 2 bursts over 10 seeds it is 9/10 (expert alone 9/10 on those seeds). Most remaining failures are parts the
+Most remaining failures are parts the
 bursts knock over (a tipped cylinder), which the expert itself gives up on after 5 attempts.
 
 ## Seeds
 
 DAgger rollouts use seeds 1,000,000+, control demos 2,000,000+, relabel checks 3,000,000+, the smoke test
-4,000,000+. `eval/` uses base + 10,000 × condition + episode (< 50,000), so none of them overlap with eval.
+4,000,000+. `eval/` uses < 50,000 and `expert.generate` 100,000–999,999, so nothing overlaps.
 
 ## Files
 
