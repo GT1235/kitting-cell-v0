@@ -57,7 +57,7 @@ Outputs: `eval/results/*.csv`, plots in `eval/plots/`, a results table in `docs/
 
 - Each workstream owns its own folder. Do not edit another workstream's folder; if you need something from it,
   note it in `docs/STATUS.md`.
-- Python 3.10+, MuJoCo, Gymnasium, LeRobot, numpy, matplotlib. Log training to wandb if available.
+- Python 3.10+, MuJoCo, Gymnasium, LeRobot, numpy, matplotlib. Log training to wandb if available (note: LeRobot 0.7.1 replaced wandb with Trackio).
 - Everything seeded and reproducible. Every module gets a short README with the exact command to run it.
 - Each workstream has a "done when" command (in `docs/STATUS.md`) that runs end to end.
 - Prefer small, working, verified steps over big untested code. Run what you write.

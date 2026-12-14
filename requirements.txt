@@ -7,3 +7,4 @@ matplotlib
 imageio
 imageio-ffmpeg
 scipy
+accelerate>=1.14,<2
