@@ -63,3 +63,21 @@ image. If env/ ever puts depth in the observation as `obs["overhead_depth"]`, th
 - `perception.py` — colour + depth segmentation, part and tray poses
 - `policy.py` — `CodedPolicy` (planner + waypoint executor)
 - `check_perception.py` — offline perception check against ground truth (scoring only)
+
+## Results (2026-12-14, 50 seeded episodes per condition, `--long-run-minutes 0`)
+
+| condition | success (Wilson 95% CI) | parts placed | parts/hour |
+|---|---|---|---|
+| nominal | 100% [93%, 100%] | 150/150 | 806 |
+| new_positions | 100% [93%, 100%] | 150/150 | 812 |
+| distractor | 100% [93%, 100%] | 150/150 | 799 |
+| lighting_camera | 100% [93%, 100%] | 150/150 | 800 |
+| tray_offset | 100% [93%, 100%] | 150/150 | 802 |
+
+Perception (`check_perception --episodes 10`): mean part position error 0.3–0.7 mm in every condition with
+self-calibration; without it, `lighting_camera` is 32 mm mean / 256 mm max. The few 5–8 mm maxima are parts partly
+under the arm at home, which the policy flags as `occluded` and re-looks at before picking.
+
+The sim is clean (perfect depth, no sensor noise, rigid known parts), so a coded pipeline saturates it. To separate
+coded from learned policies, the conditions would need what breaks hand-written perception on real cells: depth
+noise and dropouts, specular/transparent parts, unknown part variants, clutter and touching parts.
