@@ -1,0 +1,9 @@
+down_dims,setting,params_M,chunk_ms_mean,queued_step_ms_mean,step_ms_mean,chunk_steps_over_budget,max_hz_if_replanning_every_step,torch_threads,cpu
+"[256,512,1024]","DDIM 10 steps, chunk 32 (trained default)",89.2,279.0,1.08,9.8,3/3,3.6,4,x86_64
+"[256,512,1024]","DDIM 5 steps, chunk 32",89.2,178.1,1.03,6.6,3/3,5.6,4,x86_64
+"[256,512,1024]","DDIM 10 steps, chunk 8 (more reactive)",89.2,271.6,0.92,34.8,3/3,3.7,4,x86_64
+"[256,512,1024]","DDPM 100 steps, chunk 32 (paper sampler)",89.2,2385.0,1.06,75.6,3/3,0.4,4,x86_64
+"[512,1024,2048]","DDIM 10 steps, chunk 32 (trained default)",277.8,2151.7,1.02,68.2,3/3,0.5,4,x86_64
+"[512,1024,2048]","DDIM 5 steps, chunk 32",277.8,1074.4,1.0,34.5,3/3,0.9,4,x86_64
+"[512,1024,2048]","DDIM 10 steps, chunk 8 (more reactive)",277.8,1245.2,1.01,156.5,3/3,0.8,4,x86_64
+"[512,1024,2048]","DDPM 100 steps, chunk 32 (paper sampler)",277.8,11480.0,0.97,359.7,3/3,0.1,4,x86_64
