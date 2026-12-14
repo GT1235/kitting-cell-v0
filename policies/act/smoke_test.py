@@ -80,16 +80,23 @@ def main() -> None:
                 obs[k] = v.numpy()
         return obs, item
 
+    # eval/ imports it under this name.
+    from policies.act import ACTPolicy
+    assert ACTPolicy is ACTPolicyWrapper
+
     # 2 episodes with reset in between; nested / short-key obs exercise the key lookup.
     for ep in range(2):
-        w.reset()
+        w.reset(seed=ep)
         for i in range(25):
             obs, _ = frame_to_obs(ep * 40 + i)
-            if ep == 1:
+            if ep == 1:  # eval/contract.py style: short keys "overhead", "wrist"; state under "agent_pos"
                 obs = {
-                    "pixels": {"overhead": obs["observation.images.overhead"], "wrist": obs["observation.images.wrist"]},
+                    "overhead": obs["observation.images.overhead"],
+                    "wrist": obs["observation.images.wrist"],
                     "agent_pos": obs["observation.state"],
                 }
+            if i == 12:
+                w.on_respawn()
             a = w.act(obs)
             assert a.shape == (6,) and a.dtype == np.float32 and np.isfinite(a).all(), a
     print("  act(): OK over 2 episodes, both obs layouts")

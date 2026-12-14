@@ -60,6 +60,8 @@ def resolve_checkpoint_dir(path: str | Path) -> Path:
 class ACTPolicyWrapper:
     """Stateful single-env wrapper around a LeRobot ACT checkpoint.
 
+    Matches eval/contract.py: reset(seed), act(obs) -> np.ndarray, on_respawn().
+
     Args:
         checkpoint: training output_dir, checkpoints/<step>, or pretrained_model dir.
         device: "cpu" by default (the eval laptop has no GPU).
@@ -113,11 +115,20 @@ class ACTPolicyWrapper:
         self.reset()
 
     # ------------------------------------------------------------------ public API
-    def reset(self) -> None:
-        """Call at every env.reset(): clears the action queue / temporal ensembler."""
+    def reset(self, seed: int | None = None) -> None:
+        """Call at every env.reset(): clears the action queue / temporal ensembler.
+
+        ACT is deterministic at inference (VAE latent = 0, no dropout); the seed only pins torch's RNG.
+        """
+        if seed is not None:
+            torch.manual_seed(seed)
         self.policy.reset()
         self.preprocessor.reset()
         self.postprocessor.reset()
+
+    def on_respawn(self) -> None:
+        """eval/ long run: parts respawned mid-episode, so drop the stale action chunk."""
+        self.policy.reset()
 
     @torch.no_grad()
     def act(self, obs: Mapping[str, Any]) -> np.ndarray:
