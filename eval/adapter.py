@@ -35,14 +35,18 @@ def real_env_available() -> bool:
         return False
 
 
-def make_env(condition: str, seed: int, stub: bool, max_sim_seconds: float, images_in_obs: bool = False):
+NEEDS_IMAGES = {"act", "coded"}  # expert/random read no pixels, so their env skips rendering (~20x faster)
+
+
+def make_env(condition: str, seed: int, stub: bool, max_sim_seconds: float, images_in_obs: bool = False,
+             render_cameras: bool = True):
     if stub:
         from .stub_env import StubKittingEnv
         return StubKittingEnv(condition, max_sim_seconds=max_sim_seconds, images_in_obs=images_in_obs)
     envpkg = importlib.import_module("env")
     try:
         return envpkg.make_env(condition=condition, seed=seed, render_mode="rgb_array",
-                               max_sim_seconds=max_sim_seconds)
+                               max_sim_seconds=max_sim_seconds, render_cameras=render_cameras)
     except TypeError:  # env without a configurable time limit (60 sim-s per docs/STATUS.md)
         return envpkg.make_env(condition=condition, seed=seed, render_mode="rgb_array")
 

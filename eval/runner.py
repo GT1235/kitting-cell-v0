@@ -55,7 +55,7 @@ def run_episode(env, policy, seed: int, latency_steps: int = 0, record: bool = F
         if terminated or truncated:
             break
     # let pending drop / missed-grasp checks resolve on the final state
-    tracker.settle_steps = 0
+    tracker.settle_steps = tracker.grasp_steps = 0
     tracker.update({**info, "grasp_attempted": False})
     out = tracker.summary()
     out["seed"] = seed

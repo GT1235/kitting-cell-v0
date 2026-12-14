@@ -33,7 +33,7 @@ def episode_seed(cond_idx: int, ep: int, base: int) -> int:
 
 def _run_chunk(job):
     policy, cond, seeds, stub, max_s, latency, ckpt = job
-    env = adapter.make_env(cond, seeds[0], stub, max_s)
+    env = adapter.make_env(cond, seeds[0], stub, max_s, render_cameras=policy in adapter.NEEDS_IMAGES)
     pol = adapter.make_policy(policy, env, stub, ckpt)
     rows = []
     for s in seeds:
@@ -179,7 +179,8 @@ def main(argv=None):
     write_csv(results / f"summary_{label}.csv", sum_rows)
 
     if a.long_run_minutes > 0:
-        env = adapter.make_env("nominal", a.seed, stub, a.long_run_minutes * 60 + 60)
+        env = adapter.make_env("nominal", a.seed, stub, a.long_run_minutes * 60 + 60,
+                               render_cameras=loader in adapter.NEEDS_IMAGES)
         pol = adapter.make_policy(loader, env, stub, a.checkpoint)
         lr = run_long(env, pol, a.seed + 999_999, a.long_run_minutes, a.stall_seconds, a.latency_steps)
         lr = {"policy": label, **lr}

@@ -19,7 +19,7 @@ def info(t, parts, collision=False, grasp=False):
 
 
 def run(seq):
-    tr = EpisodeTracker(settle_steps=2)
+    tr = EpisodeTracker(settle_steps=2, grasp_steps=2)
     tr.reset_batch(seq[0])
     for i in seq[1:]:
         tr.update(i)
@@ -64,11 +64,24 @@ def test_off_table_is_drop():
     assert s["label"] == "drop"
 
 
+def released_into(**slot):
+    return [info(0, [part()]), info(1, [part(held=True)]), info(2, [part(held=True, **slot)])] + \
+        [info(t, [part(**slot)]) for t in range(3, 7)]
+
+
 def test_wrong_slot_and_misaligned():
-    s = run([info(0, [part()]), info(1, [part(slot=3, correct_slot=False, seated=True)])])
+    s = run(released_into(slot=3, correct_slot=False, seated=True))
     assert s["label"] == "wrong_slot" and s["events"]["wrong_slot"] == 1
-    s = run([info(0, [part()]), info(1, [part(slot=0, correct_slot=True, seated=False)])])
-    assert s["label"] == "misaligned"
+    s = run(released_into(slot=0, correct_slot=True, seated=False))
+    assert s["label"] == "misaligned" and s["events"]["misaligned"] == 1
+
+
+def test_slot_while_held_and_seat_flicker_is_not_a_failure():
+    seq = [info(0, [part()]), info(1, [part(held=True)]), info(2, [part(held=True, slot=0, correct_slot=True)]),
+           info(3, [part(held=True, **PLACED)]), info(4, [part(slot=0, correct_slot=True)])] + \
+        [info(t, [part(**PLACED)]) for t in range(5, 9)]
+    s = run(seq)
+    assert s["success"] and sum(s["events"].values()) == 0
 
 
 def test_collision_takes_priority():
