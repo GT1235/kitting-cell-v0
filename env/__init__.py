@@ -5,6 +5,7 @@ if _sys.platform.startswith("linux"):
     # headless rendering on Linux/Colab (must be set before mujoco is first imported); Windows uses wgl
     _os.environ.setdefault("MUJOCO_GL", "egl")
 
-from env.kitting_env import CONDITIONS, CONTROL_HZ, TASK, KittingEnv, make_env  # noqa: E402
+from env.kitting_env import (  # noqa: E402
+    ALL_CONDITIONS, CONDITIONS, CONTROL_HZ, HARD_CONDITIONS, TASK, KittingEnv, make_env)
 
-__all__ = ["CONDITIONS", "CONTROL_HZ", "TASK", "KittingEnv", "make_env"]
+__all__ = ["ALL_CONDITIONS", "CONDITIONS", "CONTROL_HZ", "HARD_CONDITIONS", "TASK", "KittingEnv", "make_env"]

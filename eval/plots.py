@@ -10,7 +10,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 
-from .contract import CONDITIONS, FAILURE_LABELS  # noqa: E402
+from .contract import FAILURE_LABELS  # noqa: E402
+from .splits import all_conditions  # noqa: E402
 
 FAIL_COLORS = {"collision": "#7f3c8d", "drop": "#e3732a", "wrong_slot": "#d23c3c",
                "misaligned": "#e8b52e", "missed_grasp": "#3a78c2", "timeout": "#8a8a8a"}
@@ -26,16 +27,23 @@ def load_summaries(results: Path) -> list[dict]:
 
 def _grid(rows):
     policies = list(dict.fromkeys(r["policy"] for r in rows))
-    conds = [c for c in CONDITIONS if any(r["condition"] == c for r in rows)]
+    conds = [c for c in all_conditions() if any(r["condition"] == c for r in rows)]
     get = {(r["policy"], r["condition"]): r for r in rows}
     return policies, conds, get
 
 
 def plot_all(results: Path, plots: Path) -> list[Path]:
+    """One set of plots per split: dev -> success_rate.png, heldout -> success_rate_heldout.png, ..."""
     rows = load_summaries(results)
-    if not rows:
-        return []
     plots.mkdir(parents=True, exist_ok=True)
+    out = []
+    for split in dict.fromkeys(r.get("split") or "dev" for r in rows):
+        sub = [r for r in rows if (r.get("split") or "dev") == split]
+        out += _plot_rows(sub, plots, "" if split == "dev" else f"_{split}")
+    return out
+
+
+def _plot_rows(rows, plots: Path, sfx: str) -> list[Path]:
     policies, conds, get = _grid(rows)
     out = []
     x = np.arange(len(conds))
@@ -55,7 +63,7 @@ def plot_all(results: Path, plots: Path) -> list[Path]:
     ax.set_title("Success rate by condition (Wilson 95% CI)")
     ax.legend(frameon=False)
     ax.grid(axis="y", alpha=0.3)
-    out.append(_save(fig, plots / "success_rate.png"))
+    out.append(_save(fig, plots / f"success_rate{sfx}.png"))
 
     # 2. failure taxonomy, one panel per policy
     fig, axes = plt.subplots(1, len(policies), figsize=(1.4 * len(conds) * len(policies) + 2, 4),
@@ -71,7 +79,7 @@ def plot_all(results: Path, plots: Path) -> list[Path]:
         ax.grid(axis="y", alpha=0.3)
     axes[0][0].set_ylabel("episodes")
     axes[0][-1].legend(frameon=False, fontsize=8)
-    out.append(_save(fig, plots / "failure_taxonomy.png"))
+    out.append(_save(fig, plots / f"failure_taxonomy{sfx}.png"))
 
     # 3. throughput
     fig, ax = plt.subplots(figsize=(1.6 * len(conds) + 2, 4))
@@ -83,7 +91,7 @@ def plot_all(results: Path, plots: Path) -> list[Path]:
     ax.set_title("Throughput: correctly seated parts per sim hour")
     ax.legend(frameon=False)
     ax.grid(axis="y", alpha=0.3)
-    out.append(_save(fig, plots / "parts_per_hour.png"))
+    out.append(_save(fig, plots / f"parts_per_hour{sfx}.png"))
 
     # 4. per-part placement rate
     fig, ax = plt.subplots(figsize=(1.6 * len(conds) + 2, 4))
@@ -99,7 +107,7 @@ def plot_all(results: Path, plots: Path) -> list[Path]:
     ax.set_title("Per-part placement rate (Wilson 95% CI)")
     ax.legend(frameon=False)
     ax.grid(axis="y", alpha=0.3)
-    out.append(_save(fig, plots / "part_placement_rate.png"))
+    out.append(_save(fig, plots / f"part_placement_rate{sfx}.png"))
     return out
 
 
@@ -112,14 +120,14 @@ def _save(fig, path):
 
 def markdown_table(results: Path) -> str:
     rows = load_summaries(results)
-    lines = ["| policy | condition | success (95% CI) | per-part rate | parts/hour | s/part | top failure |",
-             "|---|---|---|---|---|---|---|"]
+    lines = ["| split | policy | condition | success (95% CI) | per-part rate | parts/hour | s/part | top failure |",
+             "|---|---|---|---|---|---|---|---|"]
     for r in rows:
         fails = {l: int(r[f"fail_{l}"]) for l in FAILURE_LABELS}
         top = max(fails, key=fails.get)
         top = f"{top} ({fails[top]})" if fails[top] else "none"
         lines.append(
-            f"| {r['policy']} | {r['condition']} | {float(r['success_rate']):.0%} "
+            f"| {r.get('split') or 'dev'} | {r['policy']} | {r['condition']} | {float(r['success_rate']):.0%} "
             f"[{float(r['ci_low']):.0%}, {float(r['ci_high']):.0%}] (n={r['episodes']}) | "
             f"{float(r['part_rate']):.0%} | {float(r['parts_per_hour']):.0f} | "
             f"{float(r['sec_per_part']):.1f} | {top} |")
