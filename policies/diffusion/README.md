@@ -98,8 +98,7 @@ pol.on_respawn()                                    # long run: after env.unwrap
 `n_action_steps=` (re-plan more often). Images must be uint8 HxWx3 at 240x320; a size mismatch raises instead of
 silently resizing. Loading never downloads ResNet weights (they are in `model.safetensors`).
 
-Request for eval/: register `--policy diffusion` -> `policies.diffusion.DiffusionPolicy(checkpoint)`, calling
-`reset(seed=episode_seed)` per episode and `on_respawn()` after respawns, like ACT.
+eval/ already loads it: `python -m eval.run --policy diffusion --checkpoint ~/kitting-cell/runs/diffusion_kitting_v0`.
 
 ## Inference latency (deployment cost)
 
