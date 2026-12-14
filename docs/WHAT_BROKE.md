@@ -104,3 +104,9 @@ Every real problem hit while building Kitting Cell v0, and how it was fixed. New
 - Cause: 0.7.1 `train()` requires `accelerate` (the `training` extra) and replaced wandb with Trackio.
 - Fix: `accelerate>=1.14,<2` added to `requirements.txt`; use `--trackio.enable` instead of wandb.
 - Verified by: a 4-step CPU ACT training run on a synthetic dataset in the schema below, reloaded and acted.
+
+### `policies.act.train` crashed when the venv was not activated  (2026-12-14, DGX Spark)
+- Symptom: `.venv/bin/python -m policies.act.train` died with `FileNotFoundError: 'lerobot-train'`.
+- Cause: the script ran `lerobot-train` from `PATH`, which only has the venv's `bin/` after `source .venv/bin/activate`.
+- Fix: `train.py` now runs the `lerobot-train` next to `sys.executable` (falls back to `PATH`).
+- Verified by: a 5-step run with `PATH=/usr/bin:/bin` and no `VIRTUAL_ENV` on the Spark finished training.

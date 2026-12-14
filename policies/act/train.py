@@ -15,6 +15,7 @@ import argparse
 import os
 import platform
 import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -123,7 +124,15 @@ def main() -> None:
             sys.exit(f"{out} exists. Use --resume to continue it, or pick another --run.")
         if not Path(a.dataset_root).is_dir():
             sys.exit(f"dataset not found at {a.dataset_root}. Generate it with expert/ first (see docs/STATUS.md).")
+    # Run the lerobot-train that belongs to this interpreter's venv, so an unactivated venv works too
+    # (`.venv/bin/python -m policies.act.train` used to fail with FileNotFoundError: 'lerobot-train').
+    cmd[0] = lerobot_train_exe()
     sys.exit(subprocess.run(cmd).returncode)
+
+
+def lerobot_train_exe() -> str:
+    local = Path(sys.executable).parent / "lerobot-train"
+    return str(local) if local.is_file() else (shutil.which("lerobot-train") or "lerobot-train")
 
 
 if __name__ == "__main__":
