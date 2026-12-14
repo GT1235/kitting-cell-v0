@@ -1,4 +1,4 @@
-"""Run a LeRobot ACT checkpoint on CPU, one env step at a time, for eval/.
+"""Run a LeRobot ACT checkpoint one env step at a time, for eval/ (GPU on the DGX Spark, CPU also works).
 
 Usage from eval/:
 
@@ -21,7 +21,7 @@ For each policy input the wrapper looks in `obs` for:
 Images must be uint8 HxWx3 (channel-last, as rendered) at the same size as training. They are converted
 exactly like LeRobot's own eval path: CHW float32 in [0, 1], then the checkpoint's saved normalizer.
 
-Smoke test (CPU, no GPU, no downloads):
+Inference check with random observations (no downloads):
 
     python -m policies.act.policy --checkpoint /path/to/checkpoint --steps 50
 """
@@ -66,7 +66,7 @@ class ACTPolicyWrapper:
 
     Args:
         checkpoint: training output_dir, checkpoints/<step>, or pretrained_model dir.
-        device: "cpu" by default (the eval laptop has no GPU).
+        device: "auto" (default) = CUDA if available, else CPU. Inference only; training is GPU-only.
         key_map: optional {policy_feature_name: obs_key} overrides.
         n_action_steps: actions executed per inference call (<= chunk_size). None keeps the trained value.
         temporal_ensemble_coeff: if set (ACT paper uses 0.01), re-plan every step and blend chunks.
@@ -76,7 +76,7 @@ class ACTPolicyWrapper:
     def __init__(
         self,
         checkpoint: str | Path,
-        device: str = "cpu",
+        device: str = "auto",
         key_map: Mapping[str, str] | None = None,
         n_action_steps: int | None = None,
         temporal_ensemble_coeff: float | None = None,
@@ -86,6 +86,8 @@ class ACTPolicyWrapper:
         from lerobot.policies.act.modeling_act import ACTPolicy
 
         self.checkpoint_dir = resolve_checkpoint_dir(checkpoint)
+        if device == "auto":
+            device = "cuda" if torch.cuda.is_available() else "cpu"
         self.device = torch.device(device)
         self.key_map = dict(key_map or {})
 
@@ -223,16 +225,17 @@ def _fake_obs(wrapper: ACTPolicyWrapper, rng: np.random.Generator) -> dict[str, 
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description="CPU smoke test for an ACT checkpoint")
+    p = argparse.ArgumentParser(description="Inference check for an ACT checkpoint")
     p.add_argument("--checkpoint", required=True)
     p.add_argument("--steps", type=int, default=50)
     p.add_argument("--n-action-steps", type=int, default=None)
     p.add_argument("--temporal-ensemble", type=float, default=None)
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--device", default="auto")
     args = p.parse_args()
 
     torch.manual_seed(args.seed)
-    w = ACTPolicyWrapper(args.checkpoint, n_action_steps=args.n_action_steps, temporal_ensemble_coeff=args.temporal_ensemble)
+    w = ACTPolicyWrapper(args.checkpoint, device=args.device, n_action_steps=args.n_action_steps, temporal_ensemble_coeff=args.temporal_ensemble)
     print(w.info)
     rng = np.random.default_rng(args.seed)
     w.reset()
@@ -241,6 +244,8 @@ def main() -> None:
         obs = _fake_obs(w, rng)
         t0 = time.perf_counter()
         a = w.act(obs)
+        if w.device.type == "cuda":
+            torch.cuda.synchronize()
         times.append(time.perf_counter() - t0)
         assert a.shape == (w.action_dim,) and a.dtype == np.float32 and np.all(np.isfinite(a)), a
     t = np.array(times) * 1000

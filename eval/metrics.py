@@ -36,15 +36,18 @@ class EpisodeTracker:
     """Feed it every info dict of an episode; it labels what happened.
 
     Events
-      missed_grasp  gripper closed and no part became held within SETTLE steps
-      drop          a held part was let go and SETTLE steps later is not in any slot,
-                    or a part left the table
+      missed_grasp  gripper closed and no part became held within grasp_steps (1 s;
+                    the real gripper takes ~0.6 s to close on a part)
+      drop          a held part was let go and settle_steps (0.5 s) later is not in any
+                    slot, or a part left the table
+      wrong_slot / misaligned   a released part settles in a wrong slot / unseated
       collision     rising edge of info["collision"]
-      wrong_slot / misaligned   a part lands in a slot that is wrong / without seating
-    Placement outcomes are read from the final state of each part.
+    Judged after release, not on slot entry: the env reports a slot while the part
+    is still in the gripper above it.    Placement outcomes are read from the final state of each part.
     """
 
-    settle_steps: int = int(0.5 * CONTROL_HZ)
+    settle_steps: int = int(0.5 * CONTROL_HZ)   # after a release, before judging where the part landed
+    grasp_steps: int = int(1.0 * CONTROL_HZ)    # after a close command, before calling it a missed grasp
     parts: dict = field(default_factory=dict)
     events: dict = field(default_factory=lambda: {k: 0 for k in FAILURE_LABELS})
     step: int = 0
@@ -101,13 +104,9 @@ class EpisodeTracker:
                 new.append(("drop", pid))
             if p["slot"] is not None and prev["slot"] is None:
                 log.placements += 1
-                if not p["correct_slot"] or log.is_distractor:
-                    new.append(("wrong_slot", pid))
-                elif not p["seated"]:
-                    new.append(("misaligned", pid))
 
         for s in list(self._pending_grasps):
-            if self.step - s >= self.settle_steps:
+            if self.step - s >= self.grasp_steps:
                 self._pending_grasps.remove(s)
                 new.append(("missed_grasp", self._nearest_free_part(info)))
 
@@ -115,8 +114,14 @@ class EpisodeTracker:
             if self.step - s >= self.settle_steps:
                 del self._pending_release[pid]
                 p = cur[pid]
-                if p["slot"] is None and not p["held"] and p["on_table"]:
+                if p["held"] or not p["on_table"]:
+                    continue  # regrasped, or already counted as off-table drop
+                if p["slot"] is None:
                     new.append(("drop", pid))
+                elif not p["correct_slot"] or p["is_distractor"]:
+                    new.append(("wrong_slot", pid))
+                elif not p["seated"]:
+                    new.append(("misaligned", pid))
 
         if info["collision"] and not self._prev_collision:
             new.append(("collision", -1))

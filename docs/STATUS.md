@@ -7,12 +7,12 @@ Legend: ✅ done (done-when command was run and passed) · 🟡 in progress · �
 
 | # | Workstream | Owner folder | Status | Done when (run from repo root) |
 |---|---|---|---|---|
-| 1 | Env | `env/` | 🟡 | `python -m env.smoke_test` loads the scene, steps 200 random actions, saves `env/smoke_out/overhead.png` + `wrist.png` |
+| 1 | Env | `env/` | ✅ | `python -m env.smoke_test` loads the scene, steps 200 random actions, saves `env/smoke_out/overhead.png` + `wrist.png` |
 | 2 | Hardware diagnostic | `hardware/` | ⛔ dropped (Gauri already diagnosed the arm: shoulder servo is broken) | n/a, `hardware/` is a placeholder |
 | 3 | Docs + repo | `docs/`, root | ✅ | `ls docs/STATUS.md docs/WHAT_BROKE.md README.md .gitignore` |
-| 4 | Expert + demos | `expert/` | ⬜ | `python -m expert.evaluate --episodes 50` prints success ≥ 90% on nominal; `python -m expert.generate --num-demos 200` writes a LeRobotDataset that `python -m expert.check_dataset` loads |
-| 5 | Eval harness | `eval/` | ⬜ | `python -m eval.run --policy expert` writes `eval/results/*.csv`, `eval/plots/*.png`, and ≥2 videos in `eval/videos/` |
-| 6 | ACT (Colab + local wrapper) | `policies/act/` | ⬜ | `python -m policies.act.smoke_test` builds a tiny ACT from the dataset schema, trains a few CPU steps, saves, reloads through the wrapper and produces a valid action |
+| 4 | Expert + demos | `expert/` | 🟡 expert ✅ 48/50 = 96% nominal; 200-demo dataset generating | `python -m expert.evaluate --episodes 50` prints success ≥ 90% on nominal; `python -m expert.generate --num-demos 200` writes a LeRobotDataset that `python -m expert.check_dataset` loads |
+| 5 | Eval harness | `eval/` | 🟡 (PR #3) | `python -m eval.run --policy expert` writes `eval/results/*.csv`, `eval/plots/*.png`, and ≥2 videos in `eval/videos/` |
+| 6 | ACT (DGX Spark training + local wrapper) | `policies/act/` | 🟡 (merged; retargeting Colab → DGX Spark) | `python -m policies.act.smoke_test` (wrapper/CLI plumbing check only) and a real `lerobot-train` run **on the DGX Spark GPU**. No CPU or Colab training. |
 | 7 | Coded baseline | `policies/coded/` | ✅ 250/250 on all 5 conditions (50 eps each), ~800 parts/h | `python -m eval.run --policy coded --conditions nominal` prints a success rate |
 | 8 | DAgger round | `dagger/` | ⬜ (Phase 3) | `python -m dagger.run_round --checkpoint <ckpt>` writes an aggregated dataset + a matched-control dataset |
 
@@ -66,15 +66,14 @@ class Policy:
 Learned/coded policies must ignore `info` (privileged). Only the expert may use it.
 Expert: `from expert import ScriptedExpert; pol = ScriptedExpert(env)` (reads privileged state via `env.unwrapped`).
 
+## Compute
+- Training: **DGX Spark only** (aarch64, CUDA). No CPU training, no Colab.
+- Sim, demo generation, eval and the CPU inference wrapper run anywhere (laptop or Spark).
+
 ## Requests between workstreams
 - **coded → env**: please add the overhead depth image to the observation as `obs["overhead_depth"]` (float32 (H, W),
   metres along the optical axis, same camera/resolution as `overhead`). `policies/coded` renders it itself through
   `policies/coded/camera.py:DepthSensor` until then, and switches automatically when the key exists.
-- **coded → eval**: event counts are inflated for any policy that grasps and places slowly: every part logs one
-  `missed_grasp` (env `held` needs the part lifted 3 mm, which takes longer than the 0.5 s settle window after the
-  close command) and one `misaligned` (a part entering a slot while still being lowered isn't seated yet). Both are
-  then counted as `recoveries` when the part is seated (coded: 6 "recoveries" per clean episode). Primary labels
-  and success rates are unaffected, but long-run `failure_events` / mean parts between failures are wrong.
 - **coded → expert**: the open moving jaw can knock a neighbouring part over during the descent (e.g. `nominal`
   seed 6: picking the red cube tips the blue cylinder). The 20× clearance weight in `_grasp_yaw` loses to wrist
   roll travel; `policies/coded` fixed the same issue with a jaw-footprint check and a 1000× weight.
