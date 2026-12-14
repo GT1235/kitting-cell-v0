@@ -3,7 +3,8 @@
     python docs/img/render_readme_media.py      # from the repo root, ~30 s on CPU
 
 Writes expert_rollout.gif (expert, nominal, seed 0), scene_success.png (its last frame) and
-conditions.png (overhead camera at reset, seed 3, one tile per eval condition).
+conditions.png (overhead camera at reset, seed 3, one tile per eval condition) and
+industrial_parts.png (industrial part set, distractor condition, seed 3: close-up + overhead camera).
 """
 import sys
 from pathlib import Path
@@ -66,7 +67,20 @@ def main():
         o, _ = make_env(c, image_size=(240, 320)).reset(seed=3)
         tiles.append(label(o["overhead"], c))
     imageio.imwrite(OUT / "conditions.png", np.hstack(tiles))
-    print(f"success={info['success']} frames={len(frames)} -> {OUT}")
+
+    print(f"expert success={info['success']} frames={len(frames)}")
+
+    ienv = make_env("distractor", image_size=(360, 480), part_set="industrial")
+    iobs, iinfo = ienv.reset(seed=3)
+    r = mujoco.Renderer(ienv.unwrapped.model, 360, 480)
+    pts = np.array([p["pos"] for p in iinfo["parts"]] + [s["pos"] for s in iinfo["slots"]])
+    cam = mujoco.MjvCamera()
+    cam.lookat[:] = pts.mean(0)
+    cam.distance, cam.azimuth, cam.elevation = 0.32, 200, -50
+    r.update_scene(ienv.unwrapped.data, camera=cam)
+    imageio.imwrite(OUT / "industrial_parts.png", np.hstack([
+        label(r.render(), "industrial part set (distractor: M12 nut)"), label(iobs["overhead"], "overhead cam")]))
+    print(f"wrote media to {OUT}")
 
 
 if __name__ == "__main__":
