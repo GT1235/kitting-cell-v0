@@ -62,7 +62,7 @@ lerobot-train --policy.path=lerobot/smolvla_base --policy.device=cuda --policy.p
 Why these flags: the base model's cameras are `camera1/2/3`, so `--rename_map` maps ours onto them (it is saved
 in the checkpoint's preprocessor, so inference uses our names); the base was trained with 3 cameras, so
 `--policy.empty_cameras=1` feeds a masked blank third view; the base config freezes the vision encoder and trains
-only the action expert (~100M trainable params); `--dataset.episodes` picks the first N demos.
+only the action expert and projections; `--dataset.episodes` picks the first N demos.
 
 ### GPU budget (estimate, from LeRobot's published numbers; not measured here)
 
