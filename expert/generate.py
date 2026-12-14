@@ -38,7 +38,7 @@ def episode_plan(k: int, recovery_frac: float) -> dict:
     """Deterministic per-demo settings from the demo index."""
     rng = np.random.default_rng(k)
     recovery = rng.random() < recovery_frac
-    return {"seed": k, "noise": 0.004, "action_noise": 0.02, "recovery_prob": 0.6 if recovery else 0.0,
+    return {"seed": k, "noise": 0.0, "action_noise": 0.02, "recovery_prob": 0.6 if recovery else 0.0,
             "kind": "recovery" if recovery else "noisy"}
 
 
@@ -110,7 +110,9 @@ def main():
     ap.add_argument("--max-steps", type=int, default=900, help="30 s cap; failed demos are dropped anyway")
     ap.add_argument("--vcodec", default="h264", help="video codec (h264 encodes ~much faster than LeRobot's "
                     "default libsvtav1 on CPU; both decode with torchcodec/pyav)")
-    ap.add_argument("--start-id", type=int, default=0, help="first demo index (= env seed); eval uses >= 10000")
+    ap.add_argument("--start-id", type=int, default=100_000,
+                    help="first demo seed. Training seeds (demos, DAgger) must stay < 1,000,000; eval uses >= 1,000,000 "
+                    "(eval/splits.py). Demos default to 100,000+")
     args = ap.parse_args()
     t0 = time.time()
     h, w = args.image_size

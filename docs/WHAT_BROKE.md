@@ -43,6 +43,23 @@ Every real problem hit while building Kitting Cell v0, and how it was fixed. New
   10–40 mm above the table, which rejects the 4.5 mm high markers.
 - Verified by: `python -m policies.coded.check_perception` (0 missed parts on nominal / distractor / tray_offset).
 
+### Recovery demos labelled the injected mistake as the expert's action  (2026-12-14, expert, found by critic)
+- Symptom: in recovery episodes the deliberate 2 cm offset grasp and mid-carry drop were planned by the expert,
+  so the recorded actions taught the mistake itself. Waypoint noise had the same problem.
+- Fix: perturbations now act only on the executed action (a wrist-pan offset during the grasp phase; the gripper
+  forced open for 12 frames mid-carry). The recorded action is always the expert's clean intent. Waypoint noise is
+  off; the only noise is correlated execution noise during free-space moves (DART-style). The partial 200-demo run
+  (168 demos) was discarded and regenerated.
+- Verified by: `expert.evaluate --recovery-prob 0.6 --action-noise 0.02`: 23/25, with longer episodes (16.6 s vs 13.6 s)
+  showing recoveries.
+
+### Demo seeds overlapped eval seeds  (2026-12-14, expert, found by critic)
+- Fix: demos use seeds from 100,000 (`expert.generate --start-id`). Eval uses < 50,000 and DAgger 1M-4M (STATUS.md).
+
+### Open jaw knocked neighbouring parts over  (2026-12-14, expert, found by coded-baseline thread)
+- Fix: the neighbour-clearance weight in `_grasp_yaw` went from 20 to 1000, so it beats wrist-roll travel.
+- Verified by: `python -m expert.evaluate --episodes 50`: 50/50 (was 48/50).
+
 ### Decimated meshes made the arm not look like an SO-101  (2026-12-14, env)
 - Symptom: Gauri: "nothing looks like a so101". The upper arm, base and wrist looked smeared and broken in renders.
 - Cause: to speed up CPU rendering, the visual meshes were decimated ~85% with fast-simplification. Anything past

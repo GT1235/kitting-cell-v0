@@ -12,7 +12,7 @@ from pathlib import Path
 import imageio.v2 as imageio
 import numpy as np
 
-from env import CONDITIONS, make_env
+from env import ALL_CONDITIONS, make_env
 
 OUT = Path(__file__).parent / "smoke_out"
 
@@ -46,7 +46,7 @@ def main():
 
     keys = {"sim_time", "success", "parts_placed", "gripper_holding", "parts", "slots", "collision", "grasp_attempted"}
     pkeys = {"id", "name", "type", "pos", "quat", "held", "slot", "correct_slot", "seated", "on_table", "is_distractor"}
-    for cond in CONDITIONS:
+    for cond in ALL_CONDITIONS:
         e = make_env(cond, render_cameras=False)
         _, i1 = e.reset(seed=7)
         _, i2 = e.reset(seed=7)
@@ -58,6 +58,11 @@ def main():
         info_r = e.respawn_parts()
         assert keys <= set(info_r)
         print(f"  {cond:16s} ok  parts={len(i1['parts'])} distractors={n_distr} reproducible={same}")
+    e = make_env("sensor_noise", overhead_depth=True)
+    o, _ = e.reset(seed=3)
+    d = o["overhead_depth"]
+    assert d.shape == (240, 320) and d.dtype == np.float32 and 0.3 < float(np.median(d)) < 0.5, np.median(d)
+    print(f"  overhead_depth ok  median {np.median(d):.3f} m (table ~0.42 m below the camera)")
     print(f"saved {OUT / 'overhead.png'} and {OUT / 'wrist.png'}")
     print("PASS")
 

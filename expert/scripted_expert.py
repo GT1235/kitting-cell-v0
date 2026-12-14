@@ -66,6 +66,8 @@ class ScriptedExpert:
         self.recoveries = 0
         self.done = False
         self._noise_state = np.zeros(5)
+        self._sab_pan = 0.0
+        self._sab_drop_frames = 0
         self.attempts: dict[int, int] = {}       # pick attempts per part since it last moved a lot
         self._last_seen: dict[int, np.ndarray] = {}
 
@@ -88,6 +90,13 @@ class ScriptedExpert:
         self._noise_state = 0.8 * self._noise_state + 0.6 * self.rng.normal(0, self.action_noise, 5)
         if self.action_noise > 0 and free_move:
             action[:5] = action[:5] + self._noise_state.astype(np.float32)
+        # Recovery perturbations act on the EXECUTED action only; the recorded label (last_clean_action) is
+        # always the expert's own intent, so demos never teach the mistake, only the correction.
+        if self.sabotage == "offset_grasp" and seg.get("grasp_phase"):
+            action[0] += self._sab_pan               # ~1.5-2 cm sideways at the grasp -> likely miss
+        if self._sab_drop_frames > 0:
+            self._sab_drop_frames -= 1
+            action[5] = GRIP_OPEN                    # gripper slips open mid-carry -> part drops
         return np.clip(action, e.ctrl_lo, e.ctrl_hi).astype(np.float32)
 
     # ------------------------------------------------------------------ state helpers
@@ -120,8 +129,7 @@ class ScriptedExpert:
         """Closing-axis yaw: for boxes, perpendicular to a face; any for cylinders. Among the 4 options, pick
         one the IK can reach (wrist_roll has limits) with the least wrist roll travel."""
         nat = self._natural_yaw(pos[:2])
-        pt = self.env.part_types[i]
-        if pt.geom == "cylinder":
+        if self.env.part_shape(i) == "cylinder":
             _, R = self._part_pose(i)
             if abs(R[2, 2]) > 0.7:
                 base = nat
@@ -140,7 +148,7 @@ class ScriptedExpert:
             z = np.array([np.cos(c), np.sin(c)])
             pts = [pos[:2] + z * d for d in (0.02, 0.035, 0.045)] + [pos[:2] - z * 0.02]
             dmin = min((np.linalg.norm(p - o) for p in pts for o in others), default=1.0)
-            return 20.0 * max(0.0, 0.04 - dmin)
+            return 1000.0 * max(0.0, 0.04 - dmin)   # dominates wrist-roll travel (see WHAT_BROKE)
 
         return self._pick_yaw(np.array([pos[0], pos[1], HOVER_Z]), cands, prefer=nat, extra_cost=clearance_cost)
 
@@ -159,17 +167,15 @@ class ScriptedExpert:
         return float(best)
 
     def _vertical_half_extent(self, i: int) -> float:
-        pt = self.env.part_types[i]
         _, R = self._part_pose(i)
-        if pt.geom == "cylinder":
-            r, h = pt.size[0], pt.size[1]
+        if self.env.part_shape(i) == "cylinder":
+            r, h = self.env.part_size(i)[0], self.env.part_size(i)[1]
             c = abs(R[2, 2])
             return h * c + r * np.sqrt(max(0.0, 1 - c * c))
-        return float(np.abs(R[2]) @ np.array(pt.size))
+        return float(np.abs(R[2]) @ self.env.part_size(i))
 
     def _half_width(self, i: int) -> float:
-        pt = self.env.part_types[i]
-        return pt.size[0]
+        return float(self.env.part_size(i)[0])
 
     # ------------------------------------------------------------------ planning
     def _monitor(self, info: dict):
@@ -177,6 +183,8 @@ class ScriptedExpert:
         if not self.plan or self.active_part is None:
             return
         seg = self.plan[0]
+        if self.sabotage == "offset_grasp" and seg.get("need_hold"):
+            self.sabotage = None
         holding = info["gripper_holding"] == self.env.part_names[self.active_part]
         if seg.get("need_hold") and not holding and seg.get("elapsed", 0) > 3:
             self.recoveries += 1
@@ -232,9 +240,8 @@ class ScriptedExpert:
         noise = self.rng.normal(0, self.noise, 2) if self.noise > 0 else np.zeros(2)
         self.sabotage = None
         if self.recovery_prob > 0 and self.rng.random() < self.recovery_prob:
-            self.sabotage = self.rng.choice(["offset_grasp", "drop"])
-            if self.sabotage == "offset_grasp":
-                noise = noise + self.rng.choice([-1, 1]) * np.array([np.cos(yaw + np.pi / 2), np.sin(yaw + np.pi / 2)]) * 0.02
+            self.sabotage = str(self.rng.choice(["offset_grasp", "drop"]))
+            self._sab_pan = float(self.rng.choice([-1, 1]) * self.rng.uniform(0.07, 0.09))
         gxy = grasp_xy + noise
         top = pos[2] + self._vertical_half_extent(i)
         depth = min(GRIP_DEPTH, 0.6 * 2 * self._vertical_half_extent(i))
@@ -242,8 +249,10 @@ class ScriptedExpert:
         hover = np.array([gxy[0], gxy[1], HOVER_Z])
         self.plan = [
             self._seg(pos=hover, grip=GRIP_OPEN, speed=SPEED_FAST, yaw=yaw),
-            self._seg(pos=np.array([gxy[0], gxy[1], grasp_z]), grip=GRIP_OPEN, speed=SPEED_SLOW, yaw=yaw),
-            self._seg(pos=np.array([gxy[0], gxy[1], grasp_z]), grip=GRIP_CLOSED, speed=SPEED_SLOW, yaw=yaw, hold=12),
+            self._seg(pos=np.array([gxy[0], gxy[1], grasp_z]), grip=GRIP_OPEN, speed=SPEED_SLOW, yaw=yaw,
+                      grasp_phase=True),
+            self._seg(pos=np.array([gxy[0], gxy[1], grasp_z]), grip=GRIP_CLOSED, speed=SPEED_SLOW, yaw=yaw, hold=12,
+                      grasp_phase=True),
             self._seg(pos=np.array([gxy[0], gxy[1], CARRY_Z]), grip=GRIP_CLOSED, speed=SPEED_SLOW, yaw=yaw,
                       need_hold=True),
             self._seg(kind="carry", grip=GRIP_CLOSED, speed=SPEED_FAST, need_hold=True),
@@ -260,19 +269,18 @@ class ScriptedExpert:
         off_local = R.T @ (ppos - tcp)
         if self.place_yaw is None:
             slot = e.slot_positions[self.target_slot]
-            # align box faces with the tray grid: closing yaw a multiple of pi/2
+            # align box faces with the tray grid: closing yaw = tray yaw + a multiple of pi/2
             self.place_yaw = self._pick_yaw(np.array([slot[0], slot[1], CARRY_Z]),
-                                            [k * np.pi / 2 for k in range(-2, 3)])
+                                            [e.tray_yaw + k * np.pi / 2 for k in range(-2, 3)])
         yaw = self.place_yaw
         Rt = topdown_rotation(yaw)
         slot = e.slot_positions[self.target_slot]
         off_world = Rt @ off_local
         target_part = np.array([slot[0], slot[1], 0.0])
-        pt = e.part_types[self.active_part]
         if z_mode == "carry":
             target_part[2] = CARRY_Z + off_world[2]
         else:
-            target_part[2] = slot[2] + pt.half_height + 0.003
+            target_part[2] = slot[2] + e.part_half_height(self.active_part) + 0.003
         return target_part - off_world, yaw
 
     # ------------------------------------------------------------------ execution
@@ -313,10 +321,7 @@ class ScriptedExpert:
                 if np.linalg.norm(self._tcp()[0] - seg["start"]) / total > seg["drop_at"]:
                     seg.pop("drop_at")
                     self.sabotage = None
-                    self.plan = [self._seg(kind="release", grip=GRIP_OPEN, hold=10)]
-                    self.active_part = None
-                    self.recoveries += 1
-                    return self._follow_plan(info)
+                    self._sab_drop_frames = 12   # execution-only; the plan (and label) keeps the gripper closed
             q_new, reached = self._servo_towards(target, seg["yaw"], seg.get("speed", SPEED_SLOW))
             self.q_cmd = q_new
             self.grip_cmd = self._approach(self.grip_cmd, seg["grip"], 0.12)
