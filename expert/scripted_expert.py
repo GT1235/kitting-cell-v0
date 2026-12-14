@@ -129,8 +129,7 @@ class ScriptedExpert:
         """Closing-axis yaw: for boxes, perpendicular to a face; any for cylinders. Among the 4 options, pick
         one the IK can reach (wrist_roll has limits) with the least wrist roll travel."""
         nat = self._natural_yaw(pos[:2])
-        pt = self.env.part_types[i]
-        if pt.geom == "cylinder":
+        if self.env.part_shape(i) == "cylinder":
             _, R = self._part_pose(i)
             if abs(R[2, 2]) > 0.7:
                 base = nat
@@ -168,9 +167,8 @@ class ScriptedExpert:
         return float(best)
 
     def _vertical_half_extent(self, i: int) -> float:
-        pt = self.env.part_types[i]
         _, R = self._part_pose(i)
-        if pt.geom == "cylinder":
+        if self.env.part_shape(i) == "cylinder":
             r, h = self.env.part_size(i)[0], self.env.part_size(i)[1]
             c = abs(R[2, 2])
             return h * c + r * np.sqrt(max(0.0, 1 - c * c))
@@ -271,9 +269,9 @@ class ScriptedExpert:
         off_local = R.T @ (ppos - tcp)
         if self.place_yaw is None:
             slot = e.slot_positions[self.target_slot]
-            # align box faces with the tray grid: closing yaw a multiple of pi/2
+            # align box faces with the tray grid: closing yaw = tray yaw + a multiple of pi/2
             self.place_yaw = self._pick_yaw(np.array([slot[0], slot[1], CARRY_Z]),
-                                            [k * np.pi / 2 for k in range(-2, 3)])
+                                            [e.tray_yaw + k * np.pi / 2 for k in range(-2, 3)])
         yaw = self.place_yaw
         Rt = topdown_rotation(yaw)
         slot = e.slot_positions[self.target_slot]
