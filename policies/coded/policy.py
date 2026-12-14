@@ -35,7 +35,7 @@ def _wrap(a: float) -> float:
 class CodedPolicy:
     """Policy interface (docs/STATUS.md): reset(seed=None), act(obs, info=None) -> float32[6]. Ignores info."""
 
-    def __init__(self, env=None, depth_sensor=None, self_calib: bool = True, verbose: bool = False):
+    def __init__(self, env=None, depth_sensor=None, self_calib: bool = True, verbose: int = 0):
         self.model = S.build_model()            # nominal model: kinematics + factory calibration only
         self.ik = IKSolver(self.model)
         self.lo = self.model.actuator_ctrlrange[:, 0].astype(np.float32)
@@ -219,6 +219,9 @@ class CodedPolicy:
                 cost += 0.5 * abs(_wrap(c - prefer))
             if extra_cost is not None:
                 cost += extra_cost(c)
+            if self.verbose > 1:
+                print(f"   yaw cand {np.rad2deg(c):6.0f}: ik ok={ok} margin={margin:.2f} roll travel={abs(q[4] - self.q_cmd[4]):.2f}"
+                      f" extra={extra_cost(c) if extra_cost else 0:.2f} total={cost:.2f}")
             if cost < best_cost:
                 best, best_cost = c, cost
         return float(best)
@@ -229,13 +232,17 @@ class CodedPolicy:
         nat = float(np.arctan2(pos[1], pos[0]) + np.pi / 2)
         base = nat if pt.geom == "cylinder" else po.yaw
         cands = [base + k * np.pi / 2 for k in range(4)]
+        hw = pt.size[0]
         others = [p.pos[:2] for p in sc.parts.values() if p.type != po.type] + list(sc.obstacles)
 
         def clearance_cost(c):
+            # Footprint of the open jaws around the grasp point, along the closing axis z: the moving pad sweeps
+            # out to ~6 cm on +z, the fixed pad sits ~1-2 cm on -z. Keep every other object >= 2.5 cm clear of it.
             z = np.array([np.cos(c), np.sin(c)])
-            pts = [pos[:2] + z * d for d in (0.02, 0.035, 0.045)] + [pos[:2] - z * 0.02]
+            g = pos[:2] - z * (hw + 0.002 + FIXED_FACE)
+            pts = [g + z * d for d in np.linspace(0.015, 0.06, 7)] + [g - z * d for d in (0.01, 0.02)]
             dmin = min((np.linalg.norm(p - o) for p in pts for o in others), default=1.0)
-            return 20.0 * max(0.0, 0.04 - dmin)
+            return 1000.0 * max(0.0, 0.025 - dmin)
 
         yaw = self._pick_yaw(np.array([pos[0], pos[1], HOVER_Z]), cands, prefer=nat, extra_cost=clearance_cost)
         R = topdown_rotation(yaw)
