@@ -234,8 +234,8 @@ class StubExpert:
     def __init__(self, env):
         self.env = env
 
-    def reset(self, seed: int = 0):
-        self.rng = np.random.default_rng(seed + 7_919)
+    def reset(self, seed=None):
+        self.rng = np.random.default_rng(None if seed is None else seed + 7_919)
         self.plan = []
         self.closed = False
         self.wait = 0
@@ -267,7 +267,7 @@ class StubExpert:
         plan += [((*sxy, 0.08), 1), ((*sxy, 0.03), 1), ((*sxy, 0.03), 0, 6), ((*sxy, 0.08), 0)]
         return plan
 
-    def act(self, obs):
+    def act(self, obs, info=None):
         e = self.env.unwrapped
         if not self.plan:
             self.plan = self._new_plan()
