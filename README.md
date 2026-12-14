@@ -15,10 +15,23 @@ intervals, parts per hour, failure types, and how long it runs unattended. Raw s
   Rendered by <code>docs/img/render_readme_media.py</code>.</sub>
 </p>
 
-> **Status (Dec 2026):** the simulation environment and scripted expert run end to end. Demo generation, the eval
-> harness, ACT training and the other policies are in progress. **No evaluation results are in this README yet.** Every
-> results cell below is a placeholder until it comes from `eval/results/`. See [`docs/STATUS.md`](docs/STATUS.md) for
-> what works right now.
+## Status (Dec 14, 2026)
+
+- **Simulation:** SO-101 kitting cell in MuJoCo with the real SO-101 meshes, a seeded Gymnasium env and 15 test
+  conditions: 5 dev, 3 hard and 7 held-out.
+- **Scripted expert (upper bound):** 100% on nominal and 88–100% on 14 of the 15 conditions, at about 800 parts/hour
+  when nothing goes wrong. It scores 0% when the cylinder lies on its side, and the harness caught that.
+  The 30-sim-minute long run gives 87 parts between failures.
+- **Eval harness:** 50 seeded episodes per cell with Wilson 95% CIs, parts per hour, an auto-labelled failure
+  taxonomy and a long run. Eval seeds are disjoint from demo seeds, and the held-out split is frozen.
+- **Learned policies:** training runs on an NVIDIA DGX Spark. ACT, Diffusion Policy and SmolVLA (with a demo-count
+  sweep) have training code and smoke tests on `main`. Next they train on the 200-demo expert dataset, which is
+  being generated now.
+- **Coded vision baseline and DAgger round:** both are in review (PRs #8 and #14).
+- **Self-critique:** [`docs/CRITIQUE.md`](docs/CRITIQUE.md) is an adversarial review of the eval's validity and fairness,
+  and lists the fixes it drives.
+
+Live per-workstream status: [`docs/STATUS.md`](docs/STATUS.md). Problems hit and fixes: [`docs/WHAT_BROKE.md`](docs/WHAT_BROKE.md).
 
 ---
 
@@ -33,7 +46,8 @@ intervals, parts per hour, failure types, and how long it runs unattended. Raw s
 | **Control** | 30 Hz absolute joint-position targets (6 floats, radians). |
 | **Success** | Every part seated in a correct slot, nothing dropped off the table, gripper empty. |
 
-Every policy is tested under five seeded conditions. The images show the overhead camera at reset, one per condition:
+Every policy is tested under seeded conditions in three splits. The images show the overhead camera at reset for the
+five dev conditions:
 
 ![The five evaluation conditions seen from the overhead camera](docs/img/conditions.png)
 
@@ -44,6 +58,8 @@ Every policy is tested under five seeded conditions. The images show the overhea
 | `distractor` | Extra non-target part on the table |
 | `lighting_camera` | Light and camera-pose jitter |
 | `tray_offset` | Tray shifted on the table |
+| *hard:* `clutter`, `part_variants`, `sensor_noise` | Parts packed 3 cm apart; part size and colour variation; RGB, depth and encoder noise |
+| *held-out (frozen, never tuned on):* `depth_noise`, `same_color_distractor`, `touching_parts`, `lying_cylinder`, `size_variation`, `color_shift`, `tray_rotated` | Stress cases kept out of all development |
 
 ---
 
@@ -92,15 +108,15 @@ flowchart LR
 
 | # | Step | Folder | What it produces | Status |
 |---|---|---|---|---|
-| 1 | **Simulation environment** | `env/` | SO-101 kitting scene, seeded Gymnasium env, IK, five conditions | ✅ smoke test passes |
-| 2 | **Scripted expert + demos** | `expert/` | IK/waypoint expert from true sim state; noisy and recovery demos saved as a LeRobotDataset | 🟡 expert runs, dataset generation in progress |
-| 3 | **Eval harness** | `eval/` | Conditions × policies, Wilson CIs, failure taxonomy, long run, videos | 🟡 built and tested on a stub env, waiting to be wired to `env/` |
-| 4 | **ACT** | `policies/act/` | ACT trained on the DGX Spark GPU, wrapper loads it for eval | 🟡 wrapper done, training moving from Colab to the Spark |
-| 5 | **Diffusion Policy** | `policies/diffusion/` | Same dataset, LeRobot's built-in Diffusion Policy | 🟡 in progress |
-| 6 | **SmolVLA** | `policies/smolvla/` | Fine-tuned pretrained VLA plus a demo-count sweep | 🟡 in progress |
-| 7 | **Coded baseline** | `policies/coded/` | Code-as-Policies / CoPa-style program: overhead colour segmentation + depth → part pose → IK → place | ⬜ not started |
-| 8 | **DAgger round** | `dagger/` | One round: run ACT, expert relabels visited states, retrain. Compared against the same number of extra plain expert demos | ⬜ not started |
-| 9 | **Report** | `docs/` | `REPORT.md` results and verdict, `WHAT_BROKE.md`, `STATUS.md` | 🟡 STATUS and WHAT_BROKE live |
+| 1 | **Simulation environment** | `env/` | SO-101 kitting scene, seeded Gymnasium env, IK, five conditions | ✅ 15 conditions, real SO-101 meshes |
+| 2 | **Scripted expert + demos** | `expert/` | IK/waypoint expert from true sim state; noisy and recovery demos saved as a LeRobotDataset | ✅ expert 100% nominal · 🟡 200-demo dataset |
+| 3 | **Eval harness** | `eval/` | Conditions × policies, Wilson CIs, failure taxonomy, long run, videos | ✅ expert evaluated on all 3 splits |
+| 4 | **ACT** | `policies/act/` | ACT trained on the DGX Spark GPU, wrapper loads it for eval | 🟡 Spark training script ready, first run next |
+| 5 | **Diffusion Policy** | `policies/diffusion/` | Same dataset, LeRobot's built-in Diffusion Policy, plus CPU latency benchmark | 🟡 code + smoke test merged, training next |
+| 6 | **SmolVLA** | `policies/smolvla/` | Fine-tuned pretrained VLA plus a demo-count sweep | 🟡 code + smoke test merged, training next |
+| 7 | **Coded baseline** | `policies/coded/` | Code-as-Policies / CoPa-style program: overhead colour segmentation + depth → part pose → IK → place | 🟡 in review (PR #8) |
+| 8 | **DAgger round** | `dagger/` | One round: run ACT, expert relabels visited states, retrain. Compared against the same number of extra plain expert demos | 🟡 in review (PR #14) |
+| 9 | **Report** | `docs/` | `REPORT.md` results and verdict, `WHAT_BROKE.md`, `STATUS.md` | 🟡 STATUS, WHAT_BROKE and CRITIQUE live |
 
 The hardware bus diagnostic was dropped: the real arm's shoulder servo is already known to be broken. A real-arm clip
 is the planned sim-to-real follow-up once it is replaced.
@@ -147,11 +163,30 @@ Analysis across policies:
 
 ### Results
 
-> ⚠️ **Placeholder.** No real evaluation numbers exist yet. This table is filled from `eval/results/table.md` once the
-> harness has run each policy on the real env.
+Real numbers from [`eval/results/table.md`](eval/results/table.md), 50 episodes per cell, Wilson 95% CI.
+Learned-policy rows appear here as each policy is trained and evaluated. Nothing in this table is a stand-in.
 
 | Policy | Nominal | New positions | Distractor | Lighting / camera | Tray offset | Parts/hour (nominal) | Top failure |
 |---|---|---|---|---|---|---|---|
+| Scripted expert (privileged) | 100% [93, 100] | 100% [93, 100] | 88% [76, 94] | 96% [87, 99] | 100% [93, 100] | 795 | timeout (distractor) |
+| Coded baseline | in review | | | | | | |
+| ACT | pending | | | | | | |
+| Diffusion Policy | pending | | | | | | |
+| SmolVLA | pending | | | | | | |
+| ACT + DAgger | pending | | | | | | |
+
+The expert scores 100% on the hard split and 90–100% on six of the seven held-out conditions. On `lying_cylinder` it
+scores **0% [0, 7]**: it can't pick up a cylinder lying on its side and leaves it misaligned. That is exactly the kind
+of gap the harness is meant to find.
+
+<p align="center">
+  <img src="eval/plots/success_rate.png" alt="Expert success rate by dev condition with Wilson 95% CIs" width="49%">
+  <img src="eval/plots/success_rate_heldout.png" alt="Expert success rate on the held-out split" width="49%">
+</p>
+
+More plots in [`eval/plots/`](eval/plots/): failure taxonomy, parts/hour and per-part placement rate for each split.
+
+---|---|---|---|---|---|---|---|
 | Scripted expert | — | — | — | — | — | — | — |
 | ACT | — | — | — | — | — | — | — |
 | Diffusion Policy | — | — | — | — | — | — | — |
