@@ -1,0 +1,346 @@
+"""Seeded Gymnasium environment for the Kitting Cell v0 task. Contract: docs/STATUS.md."""
+from __future__ import annotations
+
+import os
+import sys
+
+if sys.platform.startswith("linux"):
+    os.environ.setdefault("MUJOCO_GL", "egl")  # headless rendering on Linux/Colab; Windows uses the default (wgl)
+
+import gymnasium as gym
+import mujoco
+import numpy as np
+from gymnasium import spaces
+
+from env import scene as S
+
+CONDITIONS = ["nominal", "new_positions", "distractor", "lighting_camera", "tray_offset"]
+CONTROL_HZ = 30
+SUBSTEPS = 20                       # physics at 600 Hz -> 20 substeps per 30 Hz control step
+TIMESTEP = 1.0 / (CONTROL_HZ * SUBSTEPS)
+HOME_QPOS = np.array([0.0, -1.2, 1.1, 1.3, np.pi / 2, 0.6], dtype=np.float64)
+GRIPPER_CLOSED_THRESH = 0.35        # gripper command below this counts as "closing" for grasp_attempted
+TASK = "kit the parts into the tray"
+MIN_PART_SEP = 0.045               # m between spawned part centres
+
+
+class KittingEnv(gym.Env):
+    metadata = {"render_modes": ["rgb_array"], "render_fps": CONTROL_HZ}
+
+    def __init__(self, condition: str = "nominal", seed: int | None = None, image_size=(240, 320),
+                 render_mode: str | None = "rgb_array", max_sim_seconds: float = 60.0, render_cameras: bool = True):
+        if condition not in CONDITIONS:
+            raise ValueError(f"unknown condition {condition!r}; expected one of {CONDITIONS}")
+        self.condition = condition
+        self.render_mode = render_mode
+        self.image_size = tuple(image_size)
+        self.max_sim_seconds = float(max_sim_seconds)
+        self.render_cameras = render_cameras
+        self._seed = seed
+
+        spec = S.build_spec()
+        spec.option.timestep = TIMESTEP
+        self.model = spec.compile()
+        self.data = mujoco.MjData(self.model)
+        m = self.model
+
+        self.joint_qadr = np.array([m.jnt_qposadr[m.joint(n).id] for n in S.JOINT_NAMES])
+        self.ctrl_lo = m.actuator_ctrlrange[:, 0].astype(np.float32)
+        self.ctrl_hi = m.actuator_ctrlrange[:, 1].astype(np.float32)
+
+        self.part_names = [pt.name for pt in S.PART_TYPES] + ["distractor"]
+        self.part_types = list(S.PART_TYPES) + [S.DISTRACTOR_TYPE]
+        self.part_body = [m.body(n).id for n in self.part_names]
+        self.part_geom = [m.geom(f"{n}_geom").id for n in self.part_names]
+        self.part_qadr = [m.jnt_qposadr[m.joint(f"{n}_free").id] for n in self.part_names]
+        self.part_dadr = [m.jnt_dofadr[m.joint(f"{n}_free").id] for n in self.part_names]
+        self.pad_geoms = {m.geom("fixed_pad").id, m.geom("moving_pad").id}
+        self.tray_body = m.body("tray").id
+        self.table_geom = m.geom("table").id
+        self.floor_geom = m.geom("floor").id
+        self.tcp_site = m.site("tcp").id
+        arm_root = m.body("shoulder").id
+        self.arm_bodies = {b for b in range(m.nbody) if self._is_descendant(b, arm_root)}
+
+        # nominal values for randomisation knobs
+        self._nom_tray_pos = m.body_pos[self.tray_body].copy()
+        self._nom_light_pos = m.light_pos.copy()
+        self._nom_light_dir = m.light_dir.copy()
+        self._nom_light_diffuse = m.light_diffuse.copy()
+        self._nom_cam_pos = m.cam_pos.copy()
+        self._nom_cam_quat = m.cam_quat.copy()
+        self._overhead_cam = m.camera("overhead").id
+        self._wrist_cam = m.camera("wrist").id
+
+        H, W = self.image_size
+        self.observation_space = spaces.Dict({
+            "state": spaces.Box(-np.pi, np.pi, shape=(6,), dtype=np.float32),
+            "overhead": spaces.Box(0, 255, shape=(H, W, 3), dtype=np.uint8),
+            "wrist": spaces.Box(0, 255, shape=(H, W, 3), dtype=np.uint8),
+        })
+        self.action_space = spaces.Box(self.ctrl_lo, self.ctrl_hi, dtype=np.float32)
+        self._renderer = None
+        self.rng = np.random.default_rng(seed)
+        self.distractor_active = False
+        self._prev_grip_cmd = HOME_QPOS[5]
+        self._collision = False
+        self._target_count = len(S.PART_TYPES)
+
+    # ------------------------------------------------------------------ helpers
+    def _is_descendant(self, b: int, root: int) -> bool:
+        while b > 0:
+            if b == root:
+                return True
+            b = self.model.body_parentid[b]
+        return False
+
+    @property
+    def slot_positions(self) -> np.ndarray:
+        """(6, 3) world positions of slot floor centres (accounts for tray offset)."""
+        tray = self.model.body_pos[self.tray_body]
+        off = S.slot_offsets()
+        z = tray[2] + S.TRAY_FLOOR_T
+        return np.column_stack([tray[0] + off[:, 0], tray[1] + off[:, 1], np.full(len(off), z)])
+
+    def _set_part_pose(self, i: int, pos, yaw: float = 0.0):
+        a = self.part_qadr[i]
+        self.data.qpos[a:a + 3] = pos
+        self.data.qpos[a + 3:a + 7] = [np.cos(yaw / 2), 0, 0, np.sin(yaw / 2)]
+        da = self.part_dadr[i]
+        self.data.qvel[da:da + 6] = 0
+
+    def _sample_source_positions(self, n: int, widened: bool, avoid=()) -> list[np.ndarray]:
+        c, h = S.SOURCE_CENTER, S.SOURCE_HALF
+        for _attempt in range(500):          # restart the whole set if greedy placement gets stuck
+            pts: list[np.ndarray] = []
+            for _ in range(200):
+                if len(pts) == n:
+                    break
+                if widened:
+                    # "new positions": the ring between the nominal box and a 1.6x larger box, kept reachable
+                    p = c + self.rng.uniform(-1.6, 1.6, 2) * h
+                    inside_nominal = np.all(np.abs(p - c) <= h)
+                    r = np.linalg.norm(p)
+                    if inside_nominal or not (0.15 <= r <= 0.27) or p[1] < 0.035:
+                        continue
+                else:
+                    p = c + self.rng.uniform(-1, 1, 2) * h
+                if all(np.linalg.norm(p - q) > MIN_PART_SEP for q in list(pts) + list(avoid)):
+                    pts.append(p)
+            if len(pts) == n:
+                return pts
+        raise RuntimeError("could not sample non-overlapping part positions")
+
+    # ------------------------------------------------------------------ randomisation
+    def _apply_condition(self):
+        m, rng = self.model, self.rng
+        m.body_pos[self.tray_body] = self._nom_tray_pos
+        m.light_pos[:] = self._nom_light_pos
+        m.light_dir[:] = self._nom_light_dir
+        m.light_diffuse[:] = self._nom_light_diffuse
+        m.cam_pos[:] = self._nom_cam_pos
+        m.cam_quat[:] = self._nom_cam_quat
+        self.distractor_active = self.condition == "distractor"
+
+        if self.condition == "tray_offset":
+            ang = rng.uniform(0, 2 * np.pi)
+            mag = rng.uniform(0.01, 0.025)
+            m.body_pos[self.tray_body][:2] += mag * np.array([np.cos(ang), np.sin(ang)])
+        if self.condition == "lighting_camera":
+            m.light_pos[:] += rng.uniform(-0.25, 0.25, m.light_pos.shape)
+            m.light_diffuse[:] *= rng.uniform(0.5, 1.4, (m.nlight, 1))
+            for cam, dpos, dang in ((self._overhead_cam, 0.02, 3.0), (self._wrist_cam, 0.004, 3.0)):
+                m.cam_pos[cam] += rng.uniform(-dpos, dpos, 3)
+                axis = rng.normal(size=3)
+                axis /= np.linalg.norm(axis)
+                dq = np.zeros(4)
+                mujoco.mju_axisAngle2Quat(dq, axis, np.deg2rad(rng.uniform(-dang, dang)))
+                q = np.zeros(4)
+                mujoco.mju_mulQuat(q, self._nom_cam_quat[cam], dq)
+                m.cam_quat[cam] = q
+
+    def _place_parts(self):
+        n = self._target_count + (1 if self.distractor_active else 0)
+        pts = self._sample_source_positions(n, widened=self.condition == "new_positions")
+        for i in range(len(self.part_names)):
+            if i < self._target_count or (i == self._target_count and self.distractor_active):
+                p = pts[i]
+                pt = self.part_types[i]
+                self._set_part_pose(i, [p[0], p[1], S.TABLE_TOP_Z + pt.half_height + 0.0005],
+                                    yaw=self.rng.uniform(-np.pi, np.pi))
+            else:
+                self._set_part_pose(i, S.PARK_POS + np.array([0.1 * i, 0, 0]))
+
+    # ------------------------------------------------------------------ gym API
+    def reset(self, *, seed: int | None = None, options: dict | None = None):
+        super().reset(seed=seed)
+        if seed is not None:
+            self.rng = np.random.default_rng(seed)
+        elif self._seed is not None and not hasattr(self, "_seeded_once"):
+            self.rng = np.random.default_rng(self._seed)
+        self._seeded_once = True
+        mujoco.mj_resetData(self.model, self.data)
+        self._apply_condition()
+        self.data.qpos[self.joint_qadr] = HOME_QPOS
+        self.data.ctrl[:] = HOME_QPOS
+        self._place_parts()
+        mujoco.mj_forward(self.model, self.data)
+        for _ in range(int(0.2 / TIMESTEP)):   # settle parts
+            mujoco.mj_step(self.model, self.data)
+        self.data.time = 0.0
+        self._prev_grip_cmd = HOME_QPOS[5]
+        self._collision = False
+        return self._get_obs(), self._get_info(grasp_attempted=False)
+
+    def step(self, action):
+        a = np.clip(np.asarray(action, dtype=np.float64).reshape(6), self.ctrl_lo, self.ctrl_hi)
+        self.data.ctrl[:] = a
+        collided = False
+        for _ in range(SUBSTEPS):
+            mujoco.mj_step(self.model, self.data)
+            collided |= self._arm_collision()
+        grasp_attempted = bool(self._prev_grip_cmd >= GRIPPER_CLOSED_THRESH > a[5])
+        self._prev_grip_cmd = a[5]
+        self._collision = collided
+        info = self._get_info(grasp_attempted=grasp_attempted)
+        reward = float(info["parts_placed"])
+        terminated = bool(info["success"])
+        truncated = bool(info["sim_time"] >= self.max_sim_seconds)
+        return self._get_obs(), reward, terminated, truncated, info
+
+    def respawn_parts(self) -> dict:
+        """Long-run helper: put the target parts (and distractor if active) back in the source area without
+        resetting the arm or the clock. Returns the fresh info dict."""
+        tcp = self.data.site_xpos[self.tcp_site][:2]
+        n = self._target_count + (1 if self.distractor_active else 0)
+        pts = self._sample_source_positions(n, widened=self.condition == "new_positions", avoid=[tcp])
+        for i in range(n):
+            pt = self.part_types[i]
+            self._set_part_pose(i, [pts[i][0], pts[i][1], S.TABLE_TOP_Z + pt.half_height + 0.0005],
+                                yaw=self.rng.uniform(-np.pi, np.pi))
+        mujoco.mj_forward(self.model, self.data)
+        return self._get_info(grasp_attempted=False)
+
+    def render(self):
+        return self._render_cam("overhead")
+
+    def close(self):
+        if self._renderer is not None:
+            self._renderer.close()
+            self._renderer = None
+
+    # ------------------------------------------------------------------ observation / info
+    def _render_cam(self, cam: str) -> np.ndarray:
+        if self._renderer is None:
+            H, W = self.image_size
+            self._renderer = mujoco.Renderer(self.model, H, W)
+        self._renderer.update_scene(self.data, camera=cam)
+        return self._renderer.render().copy()
+
+    def _get_obs(self) -> dict:
+        state = self.data.qpos[self.joint_qadr].astype(np.float32)
+        if self.render_cameras:
+            return {"state": state, "overhead": self._render_cam("overhead"), "wrist": self._render_cam("wrist")}
+        H, W = self.image_size
+        z = np.zeros((H, W, 3), np.uint8)
+        return {"state": state, "overhead": z, "wrist": z}
+
+    def _arm_collision(self) -> bool:
+        """Arm (excluding finger pads touching a part) in contact with table/tray/floor or with a part
+        using a non-pad geom."""
+        d, m = self.data, self.model
+        for k in range(d.ncon):
+            c = d.contact[k]
+            g1, g2 = c.geom1, c.geom2
+            b1, b2 = m.geom_bodyid[g1], m.geom_bodyid[g2]
+            a1, a2 = b1 in self.arm_bodies, b2 in self.arm_bodies
+            if a1 == a2:
+                continue
+            arm_g, other_g = (g1, g2) if a1 else (g2, g1)
+            if other_g in self.part_geom:
+                if arm_g in self.pad_geoms:
+                    continue           # fingers touching a part = grasping, fine
+                return True
+            if c.dist < -0.002:        # arm pressing into table / tray / floor
+                return True
+        return False
+
+    def _held_part(self) -> int | None:
+        d, m = self.data, self.model
+        touching = {}
+        for k in range(d.ncon):
+            c = d.contact[k]
+            for pg, og in ((c.geom1, c.geom2), (c.geom2, c.geom1)):
+                if pg in self.pad_geoms and og in self.part_geom:
+                    touching.setdefault(og, set()).add(pg)
+        for g, pads in touching.items():
+            if len(pads) == 2:
+                i = self.part_geom.index(g)
+                if self.data.xpos[self.part_body[i]][2] > S.TABLE_TOP_Z + self.part_types[i].half_height + 0.003:
+                    return i
+        return None
+
+    def _part_slot(self, i: int, slots: np.ndarray):
+        """Return (slot_index or None, seated) for part i."""
+        p = self.data.xpos[self.part_body[i]]
+        pt = self.part_types[i]
+        rel = slots[:, :2] - p[:2]
+        k = int(np.argmin(np.linalg.norm(rel, axis=1)))
+        inner = S.CELL_PITCH / 2 - S.WALL_T / 2
+        in_cell = np.all(np.abs(rel[k]) < inner)
+        low = p[2] < slots[k, 2] + S.WALL_H + 0.03
+        if not (in_cell and low):
+            return None, False
+        R = self.data.xmat[self.part_body[i]].reshape(3, 3)
+        if pt.geom == "cylinder":
+            upright = abs(R[2, 2]) > 0.9
+            half_z = pt.size[1]
+        else:
+            upright = np.max(np.abs(R[2])) > 0.9          # any face down is fine for a box
+            half_z = float(np.abs(R[2]) @ np.array(pt.size))
+        resting = abs(p[2] - (slots[k, 2] + half_z)) < 0.004
+        centred = np.all(np.abs(rel[k]) < inner - 0.004)
+        vel = np.linalg.norm(self.data.qvel[self.part_dadr[i]:self.part_dadr[i] + 3])
+        seated = bool(upright and resting and centred and vel < 0.05)
+        return k, seated
+
+    def _get_info(self, grasp_attempted: bool) -> dict:
+        slots = self.slot_positions
+        held = self._held_part()
+        parts, placed, all_ok, any_drop = [], 0, True, False
+        n_active = self._target_count + (1 if self.distractor_active else 0)
+        for i in range(n_active):
+            p = self.data.xpos[self.part_body[i]].copy()
+            q = self.data.xquat[self.part_body[i]].copy()
+            is_distr = i >= self._target_count
+            slot, seated = self._part_slot(i, slots)
+            correct = (not is_distr) and slot is not None and S.slot_type(slot) == i
+            on_table = bool(p[2] > S.TABLE_TOP_Z - 0.03 and abs(p[0] - 0.15) < 0.45 and abs(p[1]) < 0.45)
+            any_drop |= not on_table
+            if correct and seated and held != i:
+                placed += 1
+            elif not is_distr:
+                all_ok = False
+            if is_distr and slot is not None:
+                all_ok = False
+            parts.append({
+                "id": i, "name": self.part_names[i], "type": self.part_types[i].name, "pos": p, "quat": q,
+                "held": held == i, "slot": slot, "correct_slot": bool(correct), "seated": bool(seated),
+                "on_table": on_table, "is_distractor": is_distr,
+            })
+        success = bool(all_ok and not any_drop and held is None)
+        return {
+            "sim_time": float(self.data.time), "success": success, "parts_placed": placed,
+            "gripper_holding": None if held is None else self.part_names[held],
+            "parts": parts,
+            "slots": [{"index": k, "type": S.PART_TYPES[S.slot_type(k)].name, "pos": slots[k]} for k in range(len(slots))],
+            "collision": bool(self._collision), "grasp_attempted": grasp_attempted,
+            "tcp_pos": self.data.site_xpos[self.tcp_site].copy(),
+        }
+
+
+def make_env(condition: str = "nominal", seed: int | None = None, image_size=(240, 320),
+             render_mode: str | None = "rgb_array", max_sim_seconds: float = 60.0,
+             render_cameras: bool = True) -> KittingEnv:
+    return KittingEnv(condition=condition, seed=seed, image_size=image_size, render_mode=render_mode,
+                      max_sim_seconds=max_sim_seconds, render_cameras=render_cameras)
