@@ -30,9 +30,9 @@ intervals, parts per hour, failure types, and how long it runs unattended. Raw s
   taxonomy and a long run. Eval seeds are disjoint from demo seeds, and the held-out split is frozen.
 - **Coded vision baseline (no privileged state):** RGB-D colour segmentation → part pose → IK. It scores 100% on all
   five dev conditions at about 800 parts/hour, 50 episodes each.
-- **Learned policies:** all training runs on an NVIDIA DGX Spark. **ACT is training now.** Diffusion Policy is queued after
-  ACT and the DAgger round. SmolVLA (with a demo-count sweep) has code and a smoke test but hasn't started training.
-  The DAgger round is in review (PR #14).
+- **Learned policies:** all training runs on an NVIDIA DGX Spark. **ACT is training now.** The overnight Spark queue is
+  ACT → eval → DAgger round + matched plain-demo control → Diffusion Policy. SmolVLA (with a demo-count sweep) has code
+  and a smoke test but hasn't started training. The DAgger round code is merged.
 - **Self-critique:** [`docs/CRITIQUE.md`](docs/CRITIQUE.md) is an adversarial review of the eval's validity and fairness,
   and lists the fixes it drives.
 
@@ -65,6 +65,11 @@ five dev conditions:
 | `tray_offset` | Tray shifted on the table |
 | *hard:* `clutter`, `part_variants`, `sensor_noise` | Parts packed 3 cm apart; part size and colour variation; RGB, depth and encoder noise |
 | *held-out (frozen, never tuned on):* `depth_noise`, `same_color_distractor`, `touching_parts`, `lying_cylinder`, `size_variation`, `color_shift`, `tray_rotated` | Stress cases kept out of all development |
+
+The industrial part set (`part_set="industrial"`): an M10 bolt, an M16 nut, a shaft coupler and an M12 nut distractor,
+beside the tray with fitted pockets.
+
+![Industrial part set: bolt, nuts and coupler beside a tray with fitted pockets, and the overhead camera view](docs/img/industrial_parts.png)
 
 ---
 
@@ -117,10 +122,10 @@ flowchart LR
 | 2 | **Scripted expert + demos** | `expert/` | IK/waypoint expert from true sim state; noisy and recovery demos saved as a LeRobotDataset | ✅ expert 100% nominal · 🟡 200-demo dataset |
 | 3 | **Eval harness** | `eval/` | Conditions × policies, Wilson CIs, failure taxonomy, long run, videos | ✅ expert evaluated on all 3 splits |
 | 4 | **ACT** | `policies/act/` | ACT trained on the DGX Spark GPU, wrapper loads it for eval | 🟡 training on the Spark |
-| 5 | **Diffusion Policy** | `policies/diffusion/` | Same dataset, LeRobot's built-in Diffusion Policy, plus CPU latency benchmark | 🟡 code ready, queued after ACT and DAgger |
+| 5 | **Diffusion Policy** | `policies/diffusion/` | Same dataset, LeRobot's built-in Diffusion Policy, plus CPU latency benchmark | 🟡 code ready, queued on the Spark after DAgger |
 | 6 | **SmolVLA** | `policies/smolvla/` | Fine-tuned pretrained VLA plus a demo-count sweep | ⬜ code ready, training not started |
 | 7 | **Coded baseline** | `policies/coded/` | Code-as-Policies / CoPa-style program: overhead colour segmentation + depth → part pose → IK → place | ✅ 100% on the 5 dev conditions |
-| 8 | **DAgger round** | `dagger/` | One round: run ACT, expert relabels visited states, retrain. Compared against the same number of extra plain expert demos | 🟡 in review (PR #14) |
+| 8 | **DAgger round** | `dagger/` | One round: run ACT, expert relabels visited states, retrain. Compared against the same number of extra plain expert demos | 🟡 code merged, queued on the Spark after ACT |
 | 9 | **Report** | `docs/` | `REPORT.md` results and verdict, `WHAT_BROKE.md`, `STATUS.md` | 🟡 STATUS, WHAT_BROKE and CRITIQUE live |
 
 The hardware bus diagnostic was dropped: the real arm's shoulder servo is already known to be broken. A real-arm clip
@@ -200,6 +205,9 @@ All training runs on an **NVIDIA DGX Spark** (GB10 Grace Blackwell GPU, 128 GB u
 trained on a CPU. Every learned policy here (ACT, Diffusion Policy, SmolVLA, ACT + DAgger) is chosen to fit and train
 on that one box. The laptop (Windows, no GPU) is only for editing code, running the sim and quick smoke tests.
 
+Overnight Spark queue: **ACT train → ACT eval → DAgger round + matched plain-demo control (both retrained) → Diffusion
+Policy.** SmolVLA comes after that.
+
 ## Quick start
 
 Python 3.12+ (LeRobot 0.7.1).
@@ -210,7 +218,7 @@ source .venv/bin/activate          # Git Bash on Windows: source .venv/Scripts/a
 pip install -r requirements.txt
 
 python -m env.smoke_test           # loads the scene, 200 random steps, saves env/smoke_out/{overhead,wrist}.png
-python docs/img/render_readme_media.py   # re-renders the expert GIF and condition images in this README
+python docs/img/render_readme_media.py   # re-renders the expert GIF, condition strip and industrial render in this README
 python -m env.assets.parts.grasp_check --trials 20   # industrial parts: pick, carry and seat each part type
 ```
 
