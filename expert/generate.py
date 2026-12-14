@@ -111,7 +111,8 @@ def main():
     ap.add_argument("--vcodec", default="h264", help="video codec (h264 encodes ~much faster than LeRobot's "
                     "default libsvtav1 on CPU; both decode with torchcodec/pyav)")
     ap.add_argument("--start-id", type=int, default=100_000,
-                    help="first demo seed. Seed ranges: eval < 50,000; demos 100,000-999,999; DAgger 1M-4M")
+                    help="first demo seed. Training seeds (demos, DAgger) must stay < 1,000,000; eval uses >= 1,000,000 "
+                    "(eval/splits.py). Demos default to 100,000+")
     args = ap.parse_args()
     t0 = time.time()
     h, w = args.image_size
