@@ -15,6 +15,7 @@ import numpy as np
 from gymnasium import spaces
 
 from .contract import CONDITIONS, CONTROL_HZ
+from .splits import all_conditions
 
 DT = 1.0 / CONTROL_HZ
 TABLE_X, TABLE_Y = (-0.30, 0.30), (-0.20, 0.20)
@@ -42,7 +43,8 @@ class StubKittingEnv(gym.Env):
 
     def __init__(self, condition: str = "nominal", render_mode: str | None = "rgb_array",
                  max_sim_seconds: float = 60.0, images_in_obs: bool = False):
-        assert condition in CONDITIONS, condition
+        # Held-out stress conditions (eval/splits.py) run as nominal here: the stub only tests plumbing.
+        assert condition in CONDITIONS or condition in all_conditions(), condition
         self.condition = condition
         self.render_mode = render_mode
         self.images_in_obs = images_in_obs
@@ -245,7 +247,7 @@ class StubExpert:
 
     def _new_plan(self):
         e = self.env.unwrapped
-        sigma = self.NOISE[e.condition]
+        sigma = self.NOISE.get(e.condition, self.NOISE["nominal"])
         todo = [p for p in e.parts if p["on_table"] and p["type"] != "distractor" and not p["held"]
                 and not (p["slot"] is not None and SLOT_TYPES[p["slot"]] == p["type"])]
         if self.env.unwrapped.held is not None:
