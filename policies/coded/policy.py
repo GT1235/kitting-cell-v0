@@ -19,7 +19,7 @@ from env.kitting_env import CONTROL_HZ, HOME_QPOS
 from expert.scripted_expert import (CARRY_Z, FIXED_FACE, GRIP_CLOSED, GRIP_DEPTH, GRIP_OPEN, GRIP_RELEASE,
                                     HOVER_Z, PAD_BELOW_TCP, SETTLE_TOL, SPEED_FAST, SPEED_SLOW)
 
-from .camera import Calibration, DepthSensor
+from .camera import ArmRenderer, Calibration, DepthSensor, self_calibrate
 from .perception import Perception
 
 DT = 1.0 / CONTROL_HZ
@@ -35,13 +35,16 @@ def _wrap(a: float) -> float:
 class CodedPolicy:
     """Policy interface (docs/STATUS.md): reset(seed=None), act(obs, info=None) -> float32[6]. Ignores info."""
 
-    def __init__(self, env=None, depth_sensor=None, verbose: bool = False):
+    def __init__(self, env=None, depth_sensor=None, self_calib: bool = True, verbose: bool = False):
         self.model = S.build_model()            # nominal model: kinematics + factory calibration only
         self.ik = IKSolver(self.model)
         self.lo = self.model.actuator_ctrlrange[:, 0].astype(np.float32)
         self.hi = self.model.actuator_ctrlrange[:, 1].astype(np.float32)
         self._env = env
         self._depth = depth_sensor
+        self.self_calib = self_calib
+        self.nominal_calib = None
+        self.arm_renderer = None
         self.calib = None
         self.perception = None
         self.verbose = verbose
@@ -59,6 +62,8 @@ class CodedPolicy:
         self.active = None          # dict describing the part being handled
         self.done = False
         self.scene = None
+        self.calibrated = False
+        self.calib_diag = None
         self.log: list[str] = []
 
     def on_respawn(self):
@@ -75,12 +80,14 @@ class CodedPolicy:
         self.q_prev = q
         self.q = q
         if self.q_cmd is None:
+            self.calib, self.perception = None, None
             self.q_cmd = q[:5].copy()
             self.grip_cmd = float(q[5])
-        if self.calib is None:
+        if self.nominal_calib is None:
             H, W = obs["overhead"].shape[:2]
-            self.calib = Calibration(self.model, "overhead", (H, W))
-            self.perception = Perception(self.calib)
+            self.nominal_calib = Calibration(self.model, "overhead", (H, W))
+            if self.self_calib:
+                self.arm_renderer = ArmRenderer(self.model, (H, W))
             if self._depth is None and self._env is not None:
                 self._depth = DepthSensor(self._env, "overhead", (H, W))
         self._monitor()
@@ -94,6 +101,16 @@ class CodedPolicy:
         depth = obs.get("overhead_depth")
         if depth is None:
             depth = self._depth.read()
+        if self.calib is None:
+            # once per episode, on the first frame (arm at home, in view): correct a bumped camera
+            self.calib = self.nominal_calib
+            if self.self_calib:
+                self.calib, self.calib_diag = self_calibrate(self.nominal_calib, depth,
+                                                             self.arm_renderer.depth(self.q))
+                d = self.calib_diag
+                self._say(f"self-calibration: tilt {d['tilt_deg']:.2f} deg, dz {d['dz'] * 1000:.1f} mm, "
+                          f"dxy {np.round(np.array(d['dxy']) * 1000, 1)} mm, dyaw {d['dyaw_deg']:.2f} deg")
+            self.perception = Perception(self.calib)
         self.scene = self.perception(obs["overhead"], depth, tray_center=self.tray_center)
         return self.scene
 
@@ -212,7 +229,7 @@ class CodedPolicy:
         nat = float(np.arctan2(pos[1], pos[0]) + np.pi / 2)
         base = nat if pt.geom == "cylinder" else po.yaw
         cands = [base + k * np.pi / 2 for k in range(4)]
-        others = [p.pos[:2] for p in sc.parts.values() if p.type != po.type] + list(sc.__dict__.get("obstacles", []))
+        others = [p.pos[:2] for p in sc.parts.values() if p.type != po.type] + list(sc.obstacles)
 
         def clearance_cost(c):
             z = np.array([np.cos(c), np.sin(c)])

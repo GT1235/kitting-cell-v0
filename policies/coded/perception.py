@@ -55,6 +55,7 @@ class Scene:
     tray_center: np.ndarray | None = None
     tray_ok: bool = False
     arm_mask: np.ndarray | None = None
+    obstacles: list = field(default_factory=list)    # xy of other objects on the table (e.g. the distractor)
 
 
 def _hue_mask(h, ranges):
@@ -165,4 +166,13 @@ class Perception:
                     expected_top = slots[j, 2] + 2 * pt.half_height
                     po.seated = abs(top_z - expected_top) < 0.006 and np.all(np.abs(rel[j]) < inner - 0.004)
             scene.parts[name] = po
+
+        # anything else part-sized and saturated (the yellow distractor) is an obstacle for the jaws, not a target
+        other = colour_ok & ~arm_near & ~np.any([_hue_mask(h, r) for r in HUE.values()], axis=0)
+        other = ndimage.binary_opening(other, iterations=1)
+        lab, n = ndimage.label(other)
+        for k in range(1, n + 1):
+            blob = lab == k
+            if blob.sum() >= MIN_PIXELS:
+                scene.obstacles.append(pts[blob][:, :2].mean(0))
         return scene
