@@ -1,0 +1,108 @@
+"""Rollout collection for one DAgger round.
+
+- `collect_dagger`: the learned policy drives (with probability 1 - beta per step; beta = 0 is pure on-policy),
+  every visited state is recorded with the RelabelingExpert's action as the label.
+- `collect_expert`: plain expert demos (the matched control), recorded the same way expert demos are: the
+  expert's clean action is the label, the executed action may carry injected noise.
+
+Both write straight into an EpisodeWriter and return one summary dict per episode.
+"""
+from __future__ import annotations
+
+import time
+
+import numpy as np
+
+from env import make_env
+from expert import ScriptedExpert
+from dagger.data import EpisodeWriter
+from dagger.relabel import RelabelingExpert
+
+DAGGER_SEED_BASE = 1_000_000   # eval uses base + 10_000 * cond_idx + ep, i.e. < 50_000
+CONTROL_SEED_BASE = 2_000_000
+
+
+def _make_env(condition: str, image_size, max_s: float):
+    return make_env(condition, image_size=tuple(image_size), max_sim_seconds=max_s)
+
+
+def collect_dagger(policy, writer: EpisodeWriter, episodes: int, condition: str = "nominal",
+                   beta: float = 0.0, seed_base: int = DAGGER_SEED_BASE, image_size=(240, 320),
+                   max_episode_seconds: float = 60.0, max_frames: int | None = None, log=print) -> list[dict]:
+    env = _make_env(condition, image_size, max_episode_seconds)
+    out = []
+    for k in range(episodes):
+        seed = seed_base + k
+        rng = np.random.default_rng(seed)
+        obs, info = env.reset(seed=seed)
+        policy.reset(seed=seed)
+        rl = RelabelingExpert(env)
+        rl.reset(seed)
+        t0, n, n_expert, gaps, collisions = time.time(), 0, 0, [], 0
+        while True:
+            label = rl.label(info)
+            a_pol = np.asarray(policy.act(obs), dtype=np.float32)  # policy never sees info
+            writer.add(obs, label)
+            n += 1
+            gaps.append(float(np.max(np.abs(a_pol[:5] - label[:5]))))
+            use_expert = beta > 0 and rng.random() < beta
+            n_expert += int(use_expert)
+            obs, _, term, trunc, info = env.step(label if use_expert else a_pol)
+            collisions += int(info["collision"])
+            if term or trunc or (max_frames is not None and n >= max_frames):
+                break
+        writer.end_episode()
+        rec = {"seed": seed, "frames": n, "success": bool(info["success"]), "parts_placed": info["parts_placed"],
+               "sim_time": info["sim_time"], "expert_steps": n_expert, "collision_steps": collisions,
+               "policy_vs_label_arm_gap_mean": float(np.mean(gaps)),
+               "policy_vs_label_arm_gap_p90": float(np.percentile(gaps, 90)),
+               "relabel_stats": dict(rl.stats), "wall_s": round(time.time() - t0, 1)}
+        out.append(rec)
+        log(f"  dagger ep {k + 1}/{episodes} seed={seed} frames={n} placed={rec['parts_placed']} "
+            f"success={rec['success']} gap={rec['policy_vs_label_arm_gap_mean']:.3f} "
+            f"resyncs={rl.stats['arm_resync']} ({rec['wall_s']} s)")
+    env.close()
+    return out
+
+
+def collect_expert(writer: EpisodeWriter, target_frames: int | None, target_episodes: int | None,
+                   condition: str = "nominal", seed_base: int = CONTROL_SEED_BASE, noise: float = 0.0,
+                   action_noise: float = 0.0, recovery_prob: float = 0.0, image_size=(240, 320),
+                   max_episode_seconds: float = 60.0, keep_failures: bool = False, log=print) -> list[dict]:
+    """Plain expert demos until `target_frames` frames (last episode truncated to match exactly) or
+    `target_episodes` episodes are written. Failed episodes are skipped unless keep_failures."""
+    assert (target_frames is None) != (target_episodes is None)
+    env = _make_env(condition, image_size, max_episode_seconds)
+    out, k = [], 0
+    while True:
+        if target_frames is not None and writer.frames >= target_frames:
+            break
+        if target_episodes is not None and writer.episodes >= target_episodes:
+            break
+        seed = seed_base + k
+        k += 1
+        obs, info = env.reset(seed=seed)
+        ex = ScriptedExpert(env, noise=noise, action_noise=action_noise, recovery_prob=recovery_prob, seed=seed)
+        ex.reset(seed)
+        buf = []
+        while True:
+            a = ex.act(obs, info)
+            buf.append((obs, ex.last_clean_action.copy()))
+            obs, _, term, trunc, info = env.step(a)
+            if term or trunc:
+                break
+        ok = bool(info["success"])
+        rec = {"seed": seed, "frames": len(buf), "success": ok, "parts_placed": info["parts_placed"],
+               "sim_time": info["sim_time"], "kept": ok or keep_failures, "recoveries": ex.recoveries}
+        if rec["kept"]:
+            if target_frames is not None:
+                buf = buf[: target_frames - writer.frames]
+                rec["frames_written"] = len(buf)
+            for o, lab in buf:
+                writer.add(o, lab)
+            writer.end_episode()
+        out.append(rec)
+        log(f"  expert ep seed={seed} frames={rec['frames']} success={ok} kept={rec['kept']} "
+            f"(total {writer.frames} frames / {writer.episodes} eps)")
+    env.close()
+    return out

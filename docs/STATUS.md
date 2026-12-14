@@ -14,7 +14,7 @@ Legend: ✅ done (done-when command was run and passed) · 🟡 in progress · �
 | 5 | Eval harness | `eval/` | ⬜ | `python -m eval.run --policy expert` writes `eval/results/*.csv`, `eval/plots/*.png`, and ≥2 videos in `eval/videos/` |
 | 6 | ACT (Colab + local wrapper) | `policies/act/` | ⬜ | `python -m policies.act.smoke_test` builds a tiny ACT from the dataset schema, trains a few CPU steps, saves, reloads through the wrapper and produces a valid action |
 | 7 | Coded baseline | `policies/coded/` | ⬜ (Phase 3) | `python -m eval.run --policy coded --conditions nominal` prints a success rate |
-| 8 | DAgger round | `dagger/` | ⬜ (Phase 3) | `python -m dagger.run_round --checkpoint <ckpt>` writes an aggregated dataset + a matched-control dataset |
+| 8 | DAgger round | `dagger/` | 🟡 code done, smoke test passes; real round waits for the ACT checkpoint (runs on the DGX Spark) | `python -m dagger.smoke_test` (code test); real: `python -m dagger.run_round --checkpoint <ckpt> --device cuda` writes an aggregated dataset + a matched-control dataset |
 
 ## Shared interface contract (everyone codes against this)
 
@@ -67,4 +67,4 @@ Learned/coded policies must ignore `info` (privileged). Only the expert may use 
 Expert: `from expert import ScriptedExpert; pol = ScriptedExpert(env)` (reads privileged state via `env.unwrapped`).
 
 ## Requests between workstreams
-_(none yet)_
+- dagger/ -> expert/: please note the `ScriptedExpert(noise, action_noise, recovery_prob)` values `expert.generate` uses, so the DAgger control demos are made the same way (`run_round --expert-noise/--expert-action-noise/--expert-recovery-prob`). Also keep demo seeds out of eval's range (eval uses < 50,000; dagger uses 1M-4M).
