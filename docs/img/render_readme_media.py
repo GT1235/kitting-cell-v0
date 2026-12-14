@@ -1,10 +1,14 @@
 """Regenerates the README media in docs/img/ from the real env + scripted expert.
 
-    python docs/img/render_readme_media.py      # from the repo root, ~30 s on CPU
+    python docs/img/render_readme_media.py      # from the repo root, ~1-2 min on CPU
 
-Writes expert_rollout.gif (expert, nominal, seed 0), scene_success.png (its last frame) and
-conditions.png (overhead camera at reset, seed 3, one tile per eval condition) and
-industrial_parts.png (industrial part set, distractor condition, seed 3: close-up + overhead camera).
+Writes
+- expert_rollout.gif, scene_success.png: scripted expert, industrial part set, nominal, INDUSTRIAL_SEED
+  (a seed where the expert kits all three parts; it is not yet tuned for this set)
+- blocks_success.png: last frame of the expert on the coloured-block set (nominal, seed 0), the set the
+  current results use
+- conditions.png: overhead camera at reset, industrial set, seed 3, one tile per dev condition
+- industrial_parts.png: industrial set, distractor condition, seed 3: close-up + overhead camera
 """
 import sys
 from pathlib import Path
@@ -20,6 +24,7 @@ import numpy as np  # noqa: E402
 from PIL import Image, ImageDraw  # noqa: E402
 
 OUT = Path(__file__).resolve().parent
+INDUSTRIAL_SEED = 2
 
 
 def label(img, text):
@@ -30,11 +35,12 @@ def label(img, text):
     return np.asarray(im)
 
 
-def main():
-    env = make_env("nominal", image_size=(180, 240))
+def rollout(part_set, seed, gif_path=None):
+    """Runs the expert for one episode; returns (last frame, success). Writes a 10 fps gif if gif_path."""
+    env = make_env("nominal", image_size=(180, 240), part_set=part_set)
     pol = ScriptedExpert(env)
-    obs, info = env.reset(seed=0)
-    pol.reset(0)
+    obs, info = env.reset(seed=seed)
+    pol.reset(seed)
     m, d = env.unwrapped.model, env.unwrapped.data
     r = mujoco.Renderer(m, 360, 480)
     cam = mujoco.MjvCamera()
@@ -43,32 +49,40 @@ def main():
 
     def frame(suffix=""):
         r.update_scene(d, camera=cam)
-        hero = label(r.render(), f"t = {info['sim_time']:4.1f} s   parts placed {info['parts_placed']}/3{suffix}")
+        hero = label(r.render(), f"{part_set} parts   t = {info['sim_time']:4.1f} s   placed {info['parts_placed']}/3{suffix}")
         side = np.vstack([label(obs["overhead"], "overhead cam"), label(obs["wrist"], "wrist cam")])
         return np.hstack([hero, side])
 
     frames, k = [], 0
     while True:
-        if k % 3 == 0:  # 30 Hz control -> 10 fps gif
+        if gif_path and k % 3 == 0:  # 30 Hz control -> 10 fps gif
             frames.append(frame())
         obs, _, term, trunc, info = env.step(pol.act(obs, info))
         k += 1
         if term or trunc:
             break
     last = frame("  SUCCESS" if info["success"] else "  FAIL")
-    frames += [last] * 15
-    imgs = [Image.fromarray(f).quantize(colors=256, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE)
-            for f in frames]
-    imgs[0].save(OUT / "expert_rollout.gif", save_all=True, append_images=imgs[1:], duration=100, loop=0)
+    if gif_path:
+        frames += [last] * 15
+        imgs = [Image.fromarray(f).quantize(colors=256, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE)
+                for f in frames]
+        imgs[0].save(gif_path, save_all=True, append_images=imgs[1:], duration=100, loop=0)
+    return last, bool(info["success"])
+
+
+def main():
+    last, ok = rollout("industrial", INDUSTRIAL_SEED, OUT / "expert_rollout.gif")
     imageio.imwrite(OUT / "scene_success.png", last)
+    print(f"industrial seed {INDUSTRIAL_SEED}: success={ok}")
+    last, ok = rollout("blocks", 0)
+    imageio.imwrite(OUT / "blocks_success.png", last)
+    print(f"blocks seed 0: success={ok}")
 
     tiles = []
     for c in CONDITIONS:
-        o, _ = make_env(c, image_size=(240, 320)).reset(seed=3)
+        o, _ = make_env(c, image_size=(240, 320), part_set="industrial").reset(seed=3)
         tiles.append(label(o["overhead"], c))
     imageio.imwrite(OUT / "conditions.png", np.hstack(tiles))
-
-    print(f"expert success={info['success']} frames={len(frames)}")
 
     ienv = make_env("distractor", image_size=(360, 480), part_set="industrial")
     iobs, iinfo = ienv.reset(seed=3)
