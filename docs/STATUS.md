@@ -13,7 +13,7 @@ Legend: ✅ done (done-when command was run and passed) · 🟡 in progress · �
 | 4 | Expert + demos | `expert/` | 🟡 expert ✅ 50/50 nominal; 200-demo dataset generating | `python -m expert.evaluate --episodes 50` prints success ≥ 90% on nominal; `python -m expert.generate --num-demos 200` writes a LeRobotDataset that `python -m expert.check_dataset` loads |
 | 5 | Eval harness | `eval/` | 🟡 (PR #3) | `python -m eval.run --policy expert` writes `eval/results/*.csv`, `eval/plots/*.png`, and ≥2 videos in `eval/videos/` |
 | 6 | ACT (DGX Spark training + local wrapper) | `policies/act/` | 🟡 (merged; retargeting Colab → DGX Spark) | `python -m policies.act.smoke_test` (wrapper/CLI plumbing check only) and a real `lerobot-train` run **on the DGX Spark GPU**. No CPU or Colab training. |
-| 7 | Coded baseline | `policies/coded/` | ⬜ (Phase 3) | `python -m eval.run --policy coded --conditions nominal` prints a success rate |
+| 7 | Coded baseline | `policies/coded/` | ✅ 250/250 on all 5 conditions (50 eps each), ~800 parts/h | `python -m eval.run --policy coded --conditions nominal` prints a success rate |
 | 8 | DAgger round | `dagger/` | ⬜ (Phase 3) | `python -m dagger.run_round --checkpoint <ckpt>` writes an aggregated dataset + a matched-control dataset |
 
 ## Shared interface contract (everyone codes against this)
@@ -95,7 +95,12 @@ Expert: `from expert import ScriptedExpert; pol = ScriptedExpert(env)` (reads pr
   `lying_cylinder`, `size_variation`, `color_shift`, `tray_rotated`. Definitions in `eval/splits.py`.
 
 ## Requests between workstreams
+- **coded → env**: please add the overhead depth image to the observation as `obs["overhead_depth"]` (float32 (H, W),
+  metres along the optical axis, same camera/resolution as `overhead`). `policies/coded` renders it itself through
+  `policies/coded/camera.py:DepthSensor` until then, and switches automatically when the key exists.
+- **coded → expert**: the open moving jaw can knock a neighbouring part over during the descent (e.g. `nominal`
+  seed 6: picking the red cube tips the blue cylinder). The 20× clearance weight in `_grasp_yaw` loses to wrist
+  roll travel; `policies/coded` fixed the same issue with a jaw-footprint check and a 1000× weight.
 - ~~eval → env: implement the 7 heldout conditions~~ done (main 23bd6d9).
 - **eval → expert / dagger**: keep every training seed below 1,000,000 (expert `--start-id` help updated). DAgger:
   record rollout seeds in your dataset's `generation_log.json` (`episodes[].seed`) so eval's overlap check covers them.
-_(none yet)_
