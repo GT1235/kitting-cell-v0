@@ -64,6 +64,7 @@ class ScriptedExpert:
         self.last_clean_action = None
         self.recoveries = 0
         self.done = False
+        self._noise_state = np.zeros(5)
 
     def act(self, obs, info=None) -> np.ndarray:
         e = self.env
@@ -77,9 +78,13 @@ class ScriptedExpert:
             self._make_plan(info)
         action = self._follow_plan(info)
         self.last_clean_action = action.copy()
-        if self.action_noise > 0:
-            action = action + self.rng.normal(0, self.action_noise, 6).astype(np.float32)
-            action[5] = self.last_clean_action[5]
+        # DART-style noise: temporally correlated, only during free-space moves (approach / carry), so the
+        # executed trajectory wanders off-nominal but grasps and placements are not sabotaged by it.
+        seg = self.plan[0] if self.plan else {}
+        free_move = seg.get("speed", 0) == SPEED_FAST and "joints" not in seg
+        self._noise_state = 0.8 * self._noise_state + 0.6 * self.rng.normal(0, self.action_noise, 5)
+        if self.action_noise > 0 and free_move:
+            action[:5] = action[:5] + self._noise_state.astype(np.float32)
         return np.clip(action, e.ctrl_lo, e.ctrl_hi).astype(np.float32)
 
     # ------------------------------------------------------------------ state helpers
@@ -114,7 +119,11 @@ class ScriptedExpert:
         nat = self._natural_yaw(pos[:2])
         pt = self.env.part_types[i]
         if pt.geom == "cylinder":
-            base = nat
+            _, R = self._part_pose(i)
+            if abs(R[2, 2]) > 0.7:
+                base = nat
+            else:   # lying on its side: close across the cylinder, perpendicular to its axis
+                base = float(np.arctan2(R[1, 2], R[0, 2]) + np.pi / 2)
         else:
             _, R = self._part_pose(i)
             ax = R[:, 0] if abs(R[2, 0]) < 0.7 else R[:, 1]

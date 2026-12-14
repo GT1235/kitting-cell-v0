@@ -21,7 +21,7 @@ TIMESTEP = 1.0 / (CONTROL_HZ * SUBSTEPS)
 HOME_QPOS = np.array([0.0, -1.2, 1.1, 1.3, np.pi / 2, 0.6], dtype=np.float64)
 GRIPPER_CLOSED_THRESH = 0.35        # gripper command below this counts as "closing" for grasp_attempted
 TASK = "kit the parts into the tray"
-MIN_PART_SEP = 0.045               # m between spawned part centres
+MIN_PART_SEP = 0.055               # m between spawned part centres (0.05 with the distractor)
 
 
 class KittingEnv(gym.Env):
@@ -125,7 +125,8 @@ class KittingEnv(gym.Env):
                         continue
                 else:
                     p = c + self.rng.uniform(-1, 1, 2) * h
-                if all(np.linalg.norm(p - q) > MIN_PART_SEP for q in list(pts) + list(avoid)):
+                sep = MIN_PART_SEP if n <= self._target_count else 0.05
+                if all(np.linalg.norm(p - q) > sep for q in list(pts) + list(avoid)):
                     pts.append(p)
             if len(pts) == n:
                 return pts
