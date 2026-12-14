@@ -71,8 +71,9 @@ LeRobotDataset v3 (lerobot 0.7.1), fps 30, robot_type `so101_sim`:
 - `action`: float32 (6,)
 - task string: `"kit the parts into the tray"`
 Default local root: `datasets/kitting_expert_v0` (gitignored). Built: 200 episodes / 90,734 frames / 262 MB, seeds
-100,000-100,273 (`generation_log.json` lists every attempted seed). A tarball is in the project files
-(`kitting-cell/kitting_expert_v0.tar`); or regenerate on the Spark: `python -m expert.generate --num-demos 200 --workers 4`.
+100,000-100,273 (`generation_log.json` lists every attempted seed). **The ACT/DAgger training set is the DGX Spark build: `python -m expert.generate --num-demos 200 --workers 16`**
+(seeds from 100,000; the kept set depends on `--workers`, so use 16 to reproduce it). The cloud build with
+`--workers 4` (tarball in project files, `kitting-cell/kitting_expert_v0.tar`) is a cross-check only.
 
 ### Policy interface (`eval/` calls, every policy implements)
 ```python
