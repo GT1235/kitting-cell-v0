@@ -9,10 +9,11 @@ evaluation harness. Results are reported the way a factory customer would judge 
 intervals, parts per hour, failure types, and how long it runs unattended. Raw success rate alone is not the result.
 
 <p align="center">
-  <img src="docs/img/expert_rollout.gif" alt="Scripted expert kitting three parts in simulation, with overhead and wrist camera views" width="720"><br>
-  <sub>The scripted expert (privileged sim state) kitting all three parts, nominal condition, seed 0. Left: free
-  viewer camera. Right: the two cameras policies actually see: fixed overhead and wrist, 30 Hz.
-  Rendered by <code>docs/img/render_readme_media.py</code>.</sub>
+  <img src="docs/img/expert_rollout.gif" alt="Scripted expert kitting an M10 bolt, M16 nut and shaft coupler into fitted tray pockets, with overhead and wrist camera views" width="720"><br>
+  <sub>The scripted expert (privileged sim state) kitting the industrial parts (M10 bolt, M16 nut, shaft coupler) into
+  fitted pockets, nominal condition, seed 2. The expert isn't tuned for this set yet: it fully kits about 12 of 20
+  episodes, and this is one that succeeds. Left: free viewer camera. Right: the two cameras policies actually see,
+  fixed overhead and wrist, at 30 Hz. Rendered by <code>docs/img/render_readme_media.py</code>.</sub>
 </p>
 
 ## Status (Dec 14, 2026)
@@ -52,7 +53,7 @@ Live per-workstream status: [`docs/STATUS.md`](docs/STATUS.md). Problems hit and
 | **Success** | Every part seated in a correct slot, nothing dropped off the table, gripper empty. |
 
 Every policy is tested under seeded conditions in three splits. The images show the overhead camera at reset for the
-five dev conditions:
+five dev conditions, with the industrial part set:
 
 ![The five evaluation conditions seen from the overhead camera](docs/img/conditions.png)
 
@@ -70,6 +71,11 @@ The industrial part set (`part_set="industrial"`): an M10 bolt, an M16 nut, a sh
 beside the tray with fitted pockets.
 
 ![Industrial part set: bolt, nuts and coupler beside a tray with fitted pockets, and the overhead camera view](docs/img/industrial_parts.png)
+
+**All results below so far use the coloured-block set** (`part_set="blocks"`, the default), shown here after the
+expert completes a kit:
+
+![Scripted expert after kitting the coloured-block set: red cube, blue cylinder, green block in the tray](docs/img/blocks_success.png)
 
 ---
 
