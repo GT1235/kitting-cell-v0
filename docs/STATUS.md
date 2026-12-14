@@ -14,7 +14,7 @@ Legend: ✅ done (done-when command was run and passed) · 🟡 in progress · �
 | 5 | Eval harness | `eval/` | 🟡 (PR #3) | `python -m eval.run --policy expert` writes `eval/results/*.csv`, `eval/plots/*.png`, and ≥2 videos in `eval/videos/` |
 | 6 | ACT (DGX Spark training + local wrapper) | `policies/act/` | 🟡 (merged; retargeting Colab → DGX Spark) | `python -m policies.act.smoke_test` (wrapper/CLI plumbing check only) and a real `lerobot-train` run **on the DGX Spark GPU**. No CPU or Colab training. |
 | 7 | Coded baseline | `policies/coded/` | ✅ 250/250 on all 5 conditions (50 eps each), ~800 parts/h | `python -m eval.run --policy coded --conditions nominal` prints a success rate |
-| 8 | DAgger round | `dagger/` | ⬜ (Phase 3) | `python -m dagger.run_round --checkpoint <ckpt>` writes an aggregated dataset + a matched-control dataset |
+| 8 | DAgger round | `dagger/` | 🟡 code done, smoke test passes; real round waits for the ACT checkpoint (runs on the DGX Spark) | `python -m dagger.smoke_test` (code test); real: `python -m dagger.run_round --checkpoint <ckpt> --device cuda` writes an aggregated dataset + a matched-control dataset |
 
 ## Shared interface contract (everyone codes against this)
 
@@ -58,7 +58,8 @@ frame = env.render()   # overhead RGB frame
 
 ### Seed ranges (disjoint; eval/splits.py is the source of truth)
 - training (expert demos, DAgger rollouts, tuning): 0-999,999. Expert demos default to 100,000+
-  (`expert.generate --start-id`). DAgger must also stay below 1,000,000.
+  (`expert.generate --start-id`). DAgger uses 50,000-89,999 (`dagger/collect.py`) and writes its seeds to
+  each dataset's `generation_log.json`.
 - eval: dev 1,000,000+, heldout 2,000,000+, long run 3,000,000.
 
 ### Dataset (`expert/` writes, `policies/act/` + `dagger/` read)
