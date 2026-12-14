@@ -5,7 +5,7 @@ Runs a policy across every condition with seeded episodes and reports results th
 ```bash
 python -m eval.run --policy expert                    # done-when command (real env/ + expert/)
 python -m eval.run --policy expert --stub             # harness test on eval's stub env
-python -m eval.run --policy act --checkpoint PATH     # ACT on CPU
+python -m eval.run --policy act --checkpoint PATH     # ACT on CPU (also smolvla, diffusion, *_dagger)
 python -m eval.run --policy coded
 python -m pytest eval/tests -q
 ```
