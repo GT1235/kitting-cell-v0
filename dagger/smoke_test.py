@@ -4,7 +4,7 @@ DGX Spark GPU (see dagger/README.md).
 
     python -m dagger.smoke_test
 
-1. base dataset: 2 real expert demos from `expert.generate` (seeds 4_000_000+), the same writer as the real base
+1. base dataset: 2 real expert demos from `expert.generate` (seeds 80,000+), the same writer as the real base
 2. tiny ACT, 20 CPU steps, via the shared policies/act/train_cmd command
 3. python -m dagger.run_round on it: 2 short DAgger rollouts + matched control + aggregation
 4. reload both aggregated datasets with LeRobot and check counts, schema, and that frames decode
@@ -35,7 +35,7 @@ def main() -> None:
     print("[1/4] base dataset: 2 expert demos via expert.generate")
     base = work / "base"
     subprocess.run([sys.executable, "-m", "expert.generate", "--num-demos", "2", "--workers", "1",
-                    "--root", str(base), "--start-id", "4000000"], check=True)
+                    "--root", str(base), "--start-id", "80000"], check=True)
 
     print("[2/4] tiny ACT, 20 CPU steps (code test only)")
     from policies.act.train_cmd import build_train_cmd
@@ -72,6 +72,11 @@ def main() -> None:
         sizes[arm] = (ds.num_episodes, ds.num_frames)
         print(f"  smoke_{arm}: {ds.num_episodes} episodes, {ds.num_frames} frames, frames decode OK")
     assert sizes["dagger"][1] == sizes["control"][1], sizes
+    for arm in ("dagger_new", "control_new", "dagger", "control"):
+        log = json.loads((out / f"smoke_{arm}" / "generation_log.json").read_text())
+        seeds = [e["seed"] for e in log["episodes"]]
+        assert seeds and all(0 <= s <= 999_999 for s in seeds), (arm, seeds)
+    print("  generation_log.json seeds present and in the training range")
     print(f"  new frames matched: {man['dagger_new']['frames']} dagger vs {man['control_new']['frames']} control")
 
     if not args.keep:

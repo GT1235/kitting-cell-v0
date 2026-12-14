@@ -64,26 +64,33 @@ every step, before asking it for a label:
   holding the distractor -> release; pick target moved > 1 cm, already placed, or arm resynced -> new pick plan
   (these forced re-plans don't count against the expert's 5-attempts-per-part budget). The carry re-plan goes
   through a joint-space pre-place pose, so it also works from odd arm configurations a bad policy leaves behind.
+- **stall escape**: the expert servos in Cartesian space with IK seeded from its last command, which can stall
+  in odd arm poses (TCP stops short of the waypoint; the expert would wait 10 s and retry the same thing). If the
+  TCP moved < 5 mm in 1 s while > 2 cm from its waypoint, the relabeler goes through joint space instead: to a
+  pre-place pose when holding a part, otherwise home and re-plan.
   Missed grasps and drops are handled by the expert's own monitor.
 
 ACT never sees the label or `info`; the env is stepped with ACT's action (or the expert's with probability
 `--beta`, default 0 = pure on-policy states, the usual first DAgger round).
 
-Measured with `python -m dagger.check_relabel --episodes 30 --bursts 3` (nominal, expert from main @ a5f77ab):
+Measured with `python -m dagger.check_relabel --episodes 30 --bursts 3` (nominal, seeds 70,000+, main @ a5f77ab):
 
 | Check | Result |
 |---|---|
-| Expert alone, unperturbed (30 seeds) | 30/30 success |
-| Shadow vs expert, expert driving | identical label on the median step; differs by > 0.05 rad on 2.4% of steps |
-| Relabeler driving, with three 1–2 s random bad-policy bursts per episode | 23/30 success, 2.6/3 parts placed on average |
+| Expert alone, unperturbed | 29/30 success |
+| Shadow vs expert, expert driving | identical label on the median step; differs by > 0.05 rad on 4.7% of steps |
+| Same seeds + same three 1–2 s random bad-policy bursts per episode, **plain expert** driving between bursts (reference) | 23/30 success, 2.7/3 parts placed |
+| Same seeds + same bursts, **relabeler labels** driving between bursts | 27/30 success, 2.9/3 parts placed |
 
-Most remaining failures are parts the
-bursts knock over (a tipped cylinder), which the expert itself gives up on after 5 attempts.
+So the DAgger labels recover from off-nominal states at least as well as the expert itself does. Before the stall
+escape (below) this was 14/30, i.e. worse than the expert; the reference row is what caught it.
 
 ## Seeds
 
-DAgger rollouts use seeds 1,000,000+, control demos 2,000,000+, relabel checks 3,000,000+, the smoke test
-4,000,000+. `eval/` uses < 50,000 and `expert.generate` 100,000–999,999, so nothing overlaps.
+All dagger/ seeds are in the training range of `eval/splits.py` (0–999,999) and below `expert.generate`'s
+demos (100,000+): DAgger rollouts 50,000+, control demos 60,000+, relabel checks 70,000+, smoke test 80,000+.
+Every dataset `run_round` writes gets a `generation_log.json` with `episodes[].seed` (the aggregated ones also
+carry the base dataset's seeds), so eval's training-overlap check covers DAgger data too.
 
 ## Files
 

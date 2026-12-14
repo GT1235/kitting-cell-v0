@@ -22,8 +22,12 @@ from expert.generate import TAIL_FRAMES, episode_plan
 from dagger.data import EpisodeWriter
 from dagger.relabel import RelabelingExpert
 
-DAGGER_SEED_BASE = 1_000_000   # eval uses base + 10_000 * cond_idx + ep, i.e. < 50_000
-CONTROL_SEED_BASE = 2_000_000
+# Seed ranges (eval/splits.py): 0-999,999 is training only, eval uses 1,000,000+. expert.generate demos start
+# at 100,000. dagger/ stays in 50,000-99,999, below the demos: rollouts 50k, control 60k, checks 70k, smoke 80k.
+DAGGER_SEED_BASE = 50_000
+CONTROL_SEED_BASE = 60_000
+CHECK_SEED_BASE = 70_000
+SMOKE_SEED_BASE = 80_000
 
 
 def _make_env(condition: str, image_size, max_s: float):

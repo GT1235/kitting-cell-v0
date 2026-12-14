@@ -75,3 +75,23 @@ def aggregate(parts: list[tuple[str, Path]], out_repo_id: str, out_root: Path) -
         shutil.rmtree(out_root)
     aggregate_datasets(repo_ids=[r for r, _ in parts], aggr_repo_id=out_repo_id,
                        roots=[Path(p) for _, p in parts], aggr_root=out_root)
+
+
+def read_generation_log(root: Path) -> list[dict]:
+    """episodes[] of a dataset's generation_log.json (expert.generate writes one), [] if there is none."""
+    import json
+
+    p = Path(root) / "generation_log.json"
+    if not p.exists():
+        return []
+    eps = json.loads(p.read_text()).get("episodes", [])
+    return [{**e, "seed": e.get("seed", e.get("demo"))} for e in eps]
+
+
+def write_generation_log(root: Path, episodes: list[dict], source: str) -> None:
+    """Every seed used to make this dataset, under episodes[].seed (eval/splits.py checks it)."""
+    import json
+
+    eps = [{k: v for k, v in e.items() if k != "relabel_stats"} | {"seed": int(e["seed"])} for e in episodes]
+    (Path(root) / "generation_log.json").write_text(json.dumps(
+        {"summary": {"source": source, "episodes": len(eps)}, "episodes": eps}, indent=1, default=float))

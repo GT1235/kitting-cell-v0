@@ -54,7 +54,7 @@ frame = env.render()   # overhead RGB frame
   (for the 30-sim-minute long run). `env.unwrapped.model` / `.data` expose MuJoCo.
 
 ### Seed ranges (disjoint)
-- eval: < 50,000 · expert demos: 100,000-999,999 (`expert.generate --start-id`, default 100,000) · DAgger: 1M-4M
+- eval: < 50,000 · expert demos: 100,000-999,999 (`expert.generate --start-id`, default 100,000) · DAgger: 50,000-89,999 (`dagger/collect.py`)
 
 ### Dataset (`expert/` writes, `policies/act/` + `dagger/` read)
 LeRobotDataset v3 (lerobot 0.7.1), fps 30, robot_type `so101_sim`:

@@ -3,12 +3,13 @@
     python -m dagger.run_round --checkpoint policies/act/checkpoints/act_kitting_v0 \
         --base-dataset datasets/kitting_expert_v0 --episodes 50 --device cuda
 
-1. Roll out the ACT checkpoint (`--episodes` seeded episodes, seeds 1_000_000+), relabel every visited state
+1. Roll out the ACT checkpoint (`--episodes` seeded episodes, seeds 50,000+), relabel every visited state
    with the scripted expert -> datasets/<name>_dagger_new
-2. Plain expert demos (seeds 2_000_000+) until the control has the same number of new frames
+2. Plain expert demos (seeds 60,000+) until the control has the same number of new frames
    (`--match frames`, default) or episodes (`--match episodes`) -> datasets/<name>_control_new
 3. Aggregate: base + dagger_new -> datasets/<name>_dagger, base + control_new -> datasets/<name>_control
-4. Write datasets/<name>_manifest.json and print the two lerobot-train commands (same hyperparameters, same
+4. Write generation_log.json (episodes[].seed) into all four datasets, so eval/ can verify its seeds never
+   appear in training data, and datasets/<name>_manifest.json and print the two lerobot-train commands (same hyperparameters, same
    seed, only the dataset differs). Training is NOT launched here: it runs on the DGX Spark GPU.
 """
 from __future__ import annotations
@@ -20,7 +21,7 @@ import time
 from pathlib import Path
 
 from dagger.collect import CONTROL_SEED_BASE, DAGGER_SEED_BASE, collect_dagger, collect_expert
-from dagger.data import EpisodeWriter, aggregate, dataset_counts
+from dagger.data import EpisodeWriter, aggregate, dataset_counts, read_generation_log, write_generation_log
 
 
 def train_commands(name: str, out_root: Path, runs_root: str, steps: int, device: str, tiny: bool = False,
@@ -92,6 +93,12 @@ def main() -> None:
               f"local/{args.name}_dagger", out / f"{args.name}_dagger")
     aggregate([(args.base_repo_id, args.base_dataset), (f"local/{args.name}_control_new", wc.root)],
               f"local/{args.name}_control", out / f"{args.name}_control")
+    base_log = read_generation_log(args.base_dataset)
+    write_generation_log(w.root, dagger_eps, source="dagger rollouts (ACT drives, expert labels)")
+    write_generation_log(wc.root, [e for e in control_eps if e["kept"]], source="dagger matched control")
+    write_generation_log(out / f"{args.name}_dagger", base_log + dagger_eps, source="base + dagger rollouts")
+    write_generation_log(out / f"{args.name}_control", base_log + [e for e in control_eps if e["kept"]],
+                         source="base + matched control")
     counts = {arm: dataset_counts(out / f"{args.name}_{arm}", f"local/{args.name}_{arm}")
               for arm in ("dagger", "control")}
     for arm, (e, f) in counts.items():

@@ -8,6 +8,8 @@
 3. recovery:  the relabeler drives, but a random "bad policy" takes over for 1-2 s bursts (random joint drift,
               random gripper). If following the labels from those off-nominal states completes the task, the
               labels are task-completing, which is the property DAgger needs.
+   recovery_expert_ref: the same seeds and bursts with the plain expert driving between bursts: the
+              reference for how recoverable those bursts are at all.
 
 No cameras are rendered (privileged state only), so this runs on CPU in a few minutes.
 """
@@ -23,7 +25,17 @@ from env import make_env
 from expert import ScriptedExpert
 from dagger.relabel import RelabelingExpert
 
-SEED_BASE = 3_000_000  # disjoint from eval (0..~50k), DAgger rollouts (1M) and control demos (2M)
+from dagger.collect import CHECK_SEED_BASE as SEED_BASE  # training range, clear of demos/rollouts/eval
+
+
+class _PlainExpertLabeler:
+    def __init__(self, env, seed):
+        self.x = ScriptedExpert(env)
+        self.x.reset(seed)
+        self.stats = {}
+
+    def label(self, info):
+        return self.x.act(None, info)
 
 
 def calibrate(episodes: int, condition: str) -> dict:
@@ -73,14 +85,20 @@ def shadow(episodes: int, condition: str) -> dict:
             "arm_resyncs": int(resyncs)}
 
 
-def recovery(episodes: int, condition: str, bursts: int, seed: int = 0) -> dict:
+def recovery(episodes: int, condition: str, bursts: int, seed: int = 0, driver: str = "relabeler") -> dict:
+    """driver="relabeler": labels from the shadow expert drive between bursts (what DAgger trains on).
+    driver="expert": the plain ScriptedExpert drives between bursts, keeping its own internal state: the
+    reference for how recoverable the same bursts are at all. Same seeds and same bursts for both."""
     env = make_env(condition, render_cameras=False)
     rng = np.random.default_rng(seed)
-    out = {"episodes": episodes, "success": 0, "placed": [], "stats": {}}
+    out = {"driver": driver, "episodes": episodes, "success": 0, "placed": [], "stats": {}}
     for k in range(episodes):
         obs, info = env.reset(seed=SEED_BASE + 200 + k)
-        rl = RelabelingExpert(env)
-        rl.reset(SEED_BASE + 200 + k)
+        if driver == "relabeler":
+            rl = RelabelingExpert(env)
+            rl.reset(SEED_BASE + 200 + k)
+        else:
+            rl = _PlainExpertLabeler(env, SEED_BASE + 200 + k)
         e = env.unwrapped
         horizon = int(e.max_sim_seconds * 30)
         starts = sorted(rng.choice(np.arange(30, min(horizon // 2, 900)), size=bursts, replace=False))
@@ -122,8 +140,10 @@ def main() -> None:
     res = {}
     for name, fn in [("calibrate", lambda: calibrate(args.episodes, args.condition)),
                      ("shadow", lambda: shadow(args.episodes, args.condition)),
-                     ("recovery", lambda: recovery(args.episodes, args.condition, args.bursts))]:
-        if args.only and args.only != name:
+                     ("recovery", lambda: recovery(args.episodes, args.condition, args.bursts)),
+                     ("recovery_expert_ref", lambda: recovery(args.episodes, args.condition, args.bursts,
+                                                              driver="expert"))]:
+        if args.only and not name.startswith(args.only):
             continue
         t0 = time.time()
         res[name] = fn()
