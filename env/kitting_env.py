@@ -32,7 +32,7 @@ class KittingEnv(gym.Env):
 
     def __init__(self, condition: str = "nominal", seed: int | None = None, image_size=(240, 320),
                  render_mode: str | None = "rgb_array", max_sim_seconds: float = 60.0, render_cameras: bool = True,
-                 overhead_depth: bool = False):
+                 overhead_depth: bool = False, part_set: str = "blocks"):
         if condition not in ALL_CONDITIONS:
             raise ValueError(f"unknown condition {condition!r}; expected one of {ALL_CONDITIONS}")
         self.condition = condition
@@ -41,9 +41,11 @@ class KittingEnv(gym.Env):
         self.max_sim_seconds = float(max_sim_seconds)
         self.render_cameras = render_cameras
         self.overhead_depth = overhead_depth
+        self.part_set = part_set
         self._seed = seed
 
-        spec = S.build_spec()
+        spec = S.build_spec(part_set=part_set)
+        target_types, distractor_type = S.PART_SETS[part_set]
         spec.option.timestep = TIMESTEP
         self.model = spec.compile()
         self.data = mujoco.MjData(self.model)
@@ -53,10 +55,14 @@ class KittingEnv(gym.Env):
         self.ctrl_lo = m.actuator_ctrlrange[:, 0].astype(np.float32)
         self.ctrl_hi = m.actuator_ctrlrange[:, 1].astype(np.float32)
 
-        self.part_names = [pt.name for pt in S.PART_TYPES] + ["distractor"]
-        self.part_types = list(S.PART_TYPES) + [S.DISTRACTOR_TYPE]
+        self.part_names = [pt.name for pt in target_types] + ["distractor"]
+        self.part_types = list(target_types) + [distractor_type]
         self.part_body = [m.body(n).id for n in self.part_names]
         self.part_geom = [m.geom(f"{n}_geom").id for n in self.part_names]
+        # every colliding geom of every part -> part index (mesh parts collide through several convex pieces;
+        # part_geom holds the primitive each part is sized by, which for mesh parts doesn't collide)
+        self.geom_part = {g: i for i, b in enumerate(self.part_body)
+                          for g in range(m.ngeom) if m.geom_bodyid[g] == b and m.geom_contype[g] | m.geom_conaffinity[g]}
         self.part_qadr = [m.jnt_qposadr[m.joint(f"{n}_free").id] for n in self.part_names]
         self.part_dadr = [m.jnt_dofadr[m.joint(f"{n}_free").id] for n in self.part_names]
         self.pad_geoms = {m.geom("fixed_pad").id, m.geom("moving_pad").id}
@@ -99,7 +105,7 @@ class KittingEnv(gym.Env):
         self.distractor_active = False
         self._prev_grip_cmd = HOME_QPOS[5]
         self._collision = False
-        self._target_count = len(S.PART_TYPES)
+        self._target_count = len(target_types)
 
     # ------------------------------------------------------------------ helpers
     def part_size(self, i: int) -> np.ndarray:
@@ -183,6 +189,11 @@ class KittingEnv(gym.Env):
             for i in range(self._target_count):
                 g, b = self.part_geom[i], self.part_body[i]
                 k = rng.uniform(0.85, 1.15)
+                if self.part_types[i].mesh is not None:
+                    # mesh parts can't be rescaled at runtime: vary mass/inertia (+-15%) only
+                    m.body_mass[b] *= k
+                    m.body_inertia[b] *= k
+                    continue
                 if self.part_types[i].geom == "box":
                     k = min(k, 0.0145 / max(m.geom_size[g][:2]))
                 else:
@@ -345,7 +356,7 @@ class KittingEnv(gym.Env):
             if a1 == a2:
                 continue
             arm_g, other_g = (g1, g2) if a1 else (g2, g1)
-            if other_g in self.part_geom:
+            if other_g in self.geom_part:
                 if arm_g in self.pad_geoms:
                     continue           # fingers touching a part = grasping, fine
                 return True
@@ -359,11 +370,10 @@ class KittingEnv(gym.Env):
         for k in range(d.ncon):
             c = d.contact[k]
             for pg, og in ((c.geom1, c.geom2), (c.geom2, c.geom1)):
-                if pg in self.pad_geoms and og in self.part_geom:
-                    touching.setdefault(og, set()).add(pg)
-        for g, pads in touching.items():
+                if pg in self.pad_geoms and og in self.geom_part:
+                    touching.setdefault(self.geom_part[og], set()).add(pg)   # keyed by part, not geom
+        for i, pads in touching.items():
             if len(pads) == 2:
-                i = self.part_geom.index(g)
                 if self.data.xpos[self.part_body[i]][2] > S.TABLE_TOP_Z + self.part_half_height(i) + 0.003:
                     return i
         return None
@@ -386,7 +396,12 @@ class KittingEnv(gym.Env):
         else:
             upright = np.max(np.abs(R[2])) > 0.9          # any face down is fine for a box
             half_z = float(np.abs(R[2]) @ self.part_size(i))
-        resting = abs(p[2] - (slots[k, 2] + half_z)) < 0.004
+        # fitted pockets (industrial parts): a part caught on the locating lip (e.g. a hex nut rotated off its
+        # pocket) sits 2-4 mm high, so seating needs a tighter height tolerance than the open cells
+        tol = 0.004
+        if pt.pocket is not None:
+            tol, half_z = 0.0015, pt.grasp["rest_z"]
+        resting = abs(p[2] - (slots[k, 2] + half_z)) < tol
         centred = np.all(np.abs(rel[k]) < inner - 0.004)
         vel = np.linalg.norm(self.data.qvel[self.part_dadr[i]:self.part_dadr[i] + 3])
         seated = bool(upright and resting and centred and vel < 0.05)
@@ -421,7 +436,7 @@ class KittingEnv(gym.Env):
             "sim_time": float(self.data.time), "success": success, "parts_placed": placed,
             "gripper_holding": None if held is None else self.part_names[held],
             "parts": parts,
-            "slots": [{"index": k, "type": S.PART_TYPES[S.slot_type(k)].name, "pos": slots[k]} for k in range(len(slots))],
+            "slots": [{"index": k, "type": self.part_types[S.slot_type(k)].name, "pos": slots[k]} for k in range(len(slots))],
             "collision": bool(self._collision), "grasp_attempted": grasp_attempted,
             "tcp_pos": self.data.site_xpos[self.tcp_site].copy(),
         }
@@ -429,7 +444,9 @@ class KittingEnv(gym.Env):
 
 def make_env(condition: str = "nominal", seed: int | None = None, image_size=(240, 320),
              render_mode: str | None = "rgb_array", max_sim_seconds: float = 60.0,
-             render_cameras: bool = True, overhead_depth: bool = False) -> KittingEnv:
+             render_cameras: bool = True, overhead_depth: bool = False, part_set: str = "blocks") -> KittingEnv:
+    """part_set: "blocks" (default, coloured primitives) | "industrial" (ISO bolt / nut / shaft coupler, M12 nut
+    distractor, fitted tray pockets; env/assets/parts/README.md)."""
     return KittingEnv(condition=condition, seed=seed, image_size=image_size, render_mode=render_mode,
                       max_sim_seconds=max_sim_seconds, render_cameras=render_cameras,
-                      overhead_depth=overhead_depth)
+                      overhead_depth=overhead_depth, part_set=part_set)

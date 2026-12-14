@@ -11,6 +11,10 @@ obs, info = env.reset(seed=0)
 obs, r, terminated, truncated, info = env.step(env.action_space.sample())
 ```
 
+Part sets: `make_env(..., part_set="blocks")` (default, coloured primitives) or `part_set="industrial"` (ISO M10x30 bolt,
+M16 nut, 8 mm shaft coupler, M12 nut distractor, fitted tray pockets). See `assets/parts/README.md`;
+`python -m env.assets.parts.grasp_check --trials 20` is that set's done-when check.
+
 Files
 - `scene.py` – builds the MuJoCo model with MjSpec: SO-101 (unmodified MJCF from TheRobotStudio/SO-ARM100,
   `assets/so101/`, Apache-2.0) + table, 3 part types (red cube, blue cylinder, green block) + a yellow distractor,
