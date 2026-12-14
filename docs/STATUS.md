@@ -11,7 +11,7 @@ Legend: ✅ done (done-when command was run and passed) · 🟡 in progress · �
 | 1b | Industrial parts (`part_set="industrial"`) | `env/assets/parts/` | ✅ | `python -m env.assets.parts.grasp_check --trials 20` prints PASS (each part picked, carried and seated ≥ 90%) |
 | 2 | Hardware diagnostic | `hardware/` | ⛔ dropped (Gauri already diagnosed the arm: shoulder servo is broken) | n/a, `hardware/` is a placeholder |
 | 3 | Docs + repo | `docs/`, root | ✅ | `ls docs/STATUS.md docs/WHAT_BROKE.md README.md .gitignore` |
-| 4 | Expert + demos | `expert/` | 🟡 expert ✅ 50/50 nominal; 200-demo dataset generating | `python -m expert.evaluate --episodes 50` prints success ≥ 90% on nominal; `python -m expert.generate --num-demos 200` writes a LeRobotDataset that `python -m expert.check_dataset` loads |
+| 4 | Expert + demos | `expert/` | ✅ expert 50/50 nominal; 200 demos (90,734 frames, 38 recovery episodes) load in LeRobot | `python -m expert.evaluate --episodes 50` prints success ≥ 90% on nominal; `python -m expert.generate --num-demos 200` writes a LeRobotDataset that `python -m expert.check_dataset` loads |
 | 5 | Eval harness | `eval/` | 🟡 (PR #3) | `python -m eval.run --policy expert` writes `eval/results/*.csv`, `eval/plots/*.png`, and ≥2 videos in `eval/videos/` |
 | 6 | ACT (DGX Spark training + local wrapper) | `policies/act/` | 🟡 (merged; retargeting Colab → DGX Spark) | `python -m policies.act.smoke_test` (wrapper/CLI plumbing check only) and a real `lerobot-train` run **on the DGX Spark GPU**. No CPU or Colab training. |
 | 7 | Coded baseline | `policies/coded/` | ✅ 250/250 on all 5 conditions (50 eps each), ~800 parts/h | `python -m eval.run --policy coded --conditions nominal` prints a success rate |
@@ -70,7 +70,9 @@ LeRobotDataset v3 (lerobot 0.7.1), fps 30, robot_type `so101_sim`:
 - `observation.images.wrist`: video (240, 320, 3)
 - `action`: float32 (6,)
 - task string: `"kit the parts into the tray"`
-Default local root: `datasets/kitting_expert_v0` (gitignored).
+Default local root: `datasets/kitting_expert_v0` (gitignored). Built: 200 episodes / 90,734 frames / 262 MB, seeds
+100,000-100,273 (`generation_log.json` lists every attempted seed). A tarball is in the project files
+(`kitting-cell/kitting_expert_v0.tar`); or regenerate on the Spark: `python -m expert.generate --num-demos 200 --workers 4`.
 
 ### Policy interface (`eval/` calls, every policy implements)
 ```python
