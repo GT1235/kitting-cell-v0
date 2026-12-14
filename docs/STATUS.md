@@ -7,12 +7,12 @@ Legend: ✅ done (done-when command was run and passed) · 🟡 in progress · �
 
 | # | Workstream | Owner folder | Status | Done when (run from repo root) |
 |---|---|---|---|---|
-| 1 | Env | `env/` | 🟡 | `python -m env.smoke_test` loads the scene, steps 200 random actions, saves `env/smoke_out/overhead.png` + `wrist.png` |
+| 1 | Env | `env/` | ✅ | `python -m env.smoke_test` loads the scene, steps 200 random actions, saves `env/smoke_out/overhead.png` + `wrist.png` |
 | 2 | Hardware diagnostic | `hardware/` | ⛔ dropped (Gauri already diagnosed the arm: shoulder servo is broken) | n/a, `hardware/` is a placeholder |
 | 3 | Docs + repo | `docs/`, root | ✅ | `ls docs/STATUS.md docs/WHAT_BROKE.md README.md .gitignore` |
-| 4 | Expert + demos | `expert/` | ⬜ | `python -m expert.evaluate --episodes 50` prints success ≥ 90% on nominal; `python -m expert.generate --num-demos 200` writes a LeRobotDataset that `python -m expert.check_dataset` loads |
-| 5 | Eval harness | `eval/` | ⬜ | `python -m eval.run --policy expert` writes `eval/results/*.csv`, `eval/plots/*.png`, and ≥2 videos in `eval/videos/` |
-| 6 | ACT (Colab + local wrapper) | `policies/act/` | ⬜ | `python -m policies.act.smoke_test` builds a tiny ACT from the dataset schema, trains a few CPU steps, saves, reloads through the wrapper and produces a valid action |
+| 4 | Expert + demos | `expert/` | 🟡 expert ✅ 48/50 = 96% nominal; 200-demo dataset generating | `python -m expert.evaluate --episodes 50` prints success ≥ 90% on nominal; `python -m expert.generate --num-demos 200` writes a LeRobotDataset that `python -m expert.check_dataset` loads |
+| 5 | Eval harness | `eval/` | 🟡 (PR #3) | `python -m eval.run --policy expert` writes `eval/results/*.csv`, `eval/plots/*.png`, and ≥2 videos in `eval/videos/` |
+| 6 | ACT (DGX Spark training + local wrapper) | `policies/act/` | 🟡 (merged; retargeting Colab → DGX Spark) | `python -m policies.act.smoke_test` (wrapper/CLI plumbing check only) and a real `lerobot-train` run **on the DGX Spark GPU**. No CPU or Colab training. |
 | 7 | Coded baseline | `policies/coded/` | ⬜ (Phase 3) | `python -m eval.run --policy coded --conditions nominal` prints a success rate |
 | 8 | DAgger round | `dagger/` | ⬜ (Phase 3) | `python -m dagger.run_round --checkpoint <ckpt>` writes an aggregated dataset + a matched-control dataset |
 
@@ -65,6 +65,10 @@ class Policy:
 ```
 Learned/coded policies must ignore `info` (privileged). Only the expert may use it.
 Expert: `from expert import ScriptedExpert; pol = ScriptedExpert(env)` (reads privileged state via `env.unwrapped`).
+
+## Compute
+- Training: **DGX Spark only** (aarch64, CUDA). No CPU training, no Colab.
+- Sim, demo generation, eval and the CPU inference wrapper run anywhere (laptop or Spark).
 
 ## Requests between workstreams
 _(none yet)_
