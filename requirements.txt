@@ -8,3 +8,5 @@ imageio
 imageio-ffmpeg
 scipy
 accelerate>=1.14,<2
+trimesh        # only to regenerate env/assets/parts meshes
+manifold3d     # only to regenerate env/assets/parts meshes

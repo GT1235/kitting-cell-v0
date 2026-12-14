@@ -8,6 +8,7 @@ Legend: ✅ done (done-when command was run and passed) · 🟡 in progress · �
 | # | Workstream | Owner folder | Status | Done when (run from repo root) |
 |---|---|---|---|---|
 | 1 | Env | `env/` | ✅ | `python -m env.smoke_test` loads the scene, steps 200 random actions, saves `env/smoke_out/overhead.png` + `wrist.png` |
+| 1b | Industrial parts (`part_set="industrial"`) | `env/assets/parts/` | ✅ | `python -m env.assets.parts.grasp_check --trials 20` prints PASS (each part picked, carried and seated ≥ 90%) |
 | 2 | Hardware diagnostic | `hardware/` | ⛔ dropped (Gauri already diagnosed the arm: shoulder servo is broken) | n/a, `hardware/` is a placeholder |
 | 3 | Docs + repo | `docs/`, root | ✅ | `ls docs/STATUS.md docs/WHAT_BROKE.md README.md .gitignore` |
 | 4 | Expert + demos | `expert/` | 🟡 expert ✅ 50/50 nominal; 200-demo dataset generating | `python -m expert.evaluate --episodes 50` prints success ≥ 90% on nominal; `python -m expert.generate --num-demos 200` writes a LeRobotDataset that `python -m expert.check_dataset` loads |
@@ -96,6 +97,15 @@ Expert: `from expert import ScriptedExpert; pol = ScriptedExpert(env)` (reads pr
   `lying_cylinder`, `size_variation`, `color_shift`, `tray_rotated`. Definitions in `eval/splits.py`.
 
 ## Requests between workstreams
+- **parts -> sim/expert** (2026-12-14): `make_env(..., part_set="industrial")` swaps the blocks for an ISO M10x30 bolt,
+  M16 nut and 8 mm shaft coupler (M12 nut distractor) with fitted tray pockets. Per-part grasp metadata is in
+  `env/scene.py` `INDUSTRIAL_PARTS[*].grasp` (width, close_axis, sym_deg, offset, pad_z, rest_z, pocket_yaw), documented
+  in `env/assets/parts/README.md`. A reference pick-and-place that uses only that metadata seats every part
+  (`python -m env.assets.parts.grasp_check`). For expert/ to use it: grasp across `close_axis` (bolt: across the shank,
+  not along it), place at `pocket_yaw` mod `sym_deg` (the nut's hex pocket rejects a nut rotated >~15 deg), and pads at
+  `pad_z`. `part_variants` only varies mass for mesh parts. The heldout conditions run with `part_set="industrial"`
+  but `size_variation`, `color_shift` and `same_color_distractor` only change the invisible proxy geom of a mesh
+  part (no visible or physical effect), so for now treat them as blocks-only conditions.
 - **coded → env**: please add the overhead depth image to the observation as `obs["overhead_depth"]` (float32 (H, W),
   metres along the optical axis, same camera/resolution as `overhead`). `policies/coded` renders it itself through
   `policies/coded/camera.py:DepthSensor` until then, and switches automatically when the key exists.

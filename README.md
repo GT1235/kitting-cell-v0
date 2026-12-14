@@ -19,6 +19,10 @@ intervals, parts per hour, failure types, and how long it runs unattended. Raw s
 
 - **Simulation:** SO-101 kitting cell in MuJoCo with the real SO-101 meshes, a seeded Gymnasium env and 15 test
   conditions: 5 dev, 3 hard and 7 held-out.
+- **Industrial parts (new):** `part_set="industrial"` swaps the coloured blocks for real kitting hardware: an ISO M10×30
+  bolt, an M16 nut and an 8 mm shaft coupler, with an M12 nut as a look-alike distractor and a tray with fitted
+  pockets. A reference pick-and-place seats each part 19–20/20. The scripted expert hasn't been adapted yet and
+  scores 12/20 on this set. All results below are still on the blocks.
 - **Scripted expert (upper bound):** 100% on nominal and 88–100% on 14 of the 15 conditions, at about 800 parts/hour
   when nothing goes wrong. It scores 0% when the cylinder lies on its side, and the harness caught that.
   The 30-sim-minute long run gives 87 parts between failures.
@@ -41,8 +45,8 @@ Live per-workstream status: [`docs/STATUS.md`](docs/STATUS.md). Problems hit and
 | | |
 |---|---|
 | **Arm** | SO-101, 6-DoF incl. gripper ([TheRobotStudio/SO-ARM100](https://github.com/TheRobotStudio/SO-ARM100) MJCF, Apache-2.0). Same arm as my physical one, so sim work can transfer later. |
-| **Parts** | Red cube, blue cylinder, green block, spawned at random positions in a source area. A yellow distractor part sometimes appears. |
-| **Tray** | 2×3 kitting tray, one column per part type. |
+| **Parts** | Default `blocks`: red cube, blue cylinder, green block, spawned at random positions in a source area. A yellow distractor part sometimes appears. `industrial`: M10×30 hex bolt, M16 hex nut, 8 mm aluminium shaft coupler (ISO dimensions, catalogue masses, metal friction), with an M12 nut as the distractor. All grey metal, so colour alone can't tell them apart. See [`env/assets/parts/`](env/assets/parts/README.md). |
+| **Tray** | 2×3 kitting tray, one column per part type. With `industrial`, each cell has a fitted pocket (4 mm locating lip): a rectangle for the bolt, a hexagon for the nut (which must be rotated to fit), and a circle for the coupler. |
 | **Cameras** | Fixed overhead + wrist camera, 30 Hz, 240×320. |
 | **Control** | 30 Hz absolute joint-position targets (6 floats, radians). |
 | **Success** | Every part seated in a correct slot, nothing dropped off the table, gripper empty. |
@@ -207,6 +211,12 @@ pip install -r requirements.txt
 
 python -m env.smoke_test           # loads the scene, 200 random steps, saves env/smoke_out/{overhead,wrist}.png
 python docs/img/render_readme_media.py   # re-renders the expert GIF and condition images in this README
+python -m env.assets.parts.grasp_check --trials 20   # industrial parts: pick, carry and seat each part type
+```
+
+```python
+from env import make_env
+env = make_env("nominal", part_set="industrial")   # default part_set="blocks"
 ```
 
 On Linux, rendering uses EGL (`MUJOCO_GL=egl`, needs `libegl1`). On Windows the default WGL backend is used.
@@ -217,7 +227,7 @@ Each module's README has its exact run command. The "done when" command for each
 
 | Folder | What |
 |---|---|
-| `env/` | SO-101 kitting scene + seeded Gymnasium env |
+| `env/` | SO-101 kitting scene + seeded Gymnasium env; `env/assets/parts/` has the generated industrial parts (ISO bolt, nuts, coupler, bearing, washer, standoff, bracket) |
 | `expert/` | Scripted IK/waypoint expert + LeRobotDataset demo generation |
 | `policies/act/` | ACT training (DGX Spark) + policy wrapper for eval |
 | `policies/diffusion/`, `policies/smolvla/` | Diffusion Policy and SmolVLA (in progress) |
@@ -231,4 +241,5 @@ Each module's README has its exact run command. The "done when" command for each
 ## Credits
 
 SO-101 model: [TheRobotStudio/SO-ARM100](https://github.com/TheRobotStudio/SO-ARM100) (Apache-2.0).
+Industrial parts: generated in this repo from ISO 4017 / 4032 / 7089 / 15 dimensions (no third-party CAD).
 Training: [LeRobot](https://github.com/huggingface/lerobot). Simulation: [MuJoCo](https://mujoco.org).

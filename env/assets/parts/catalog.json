@@ -1,0 +1,130 @@
+{
+ "hex_bolt_m10x30": {
+  "standard": "ISO 4017 M10x30",
+  "material": "steel 8.8, zinc plated",
+  "density": 7850.0,
+  "bbox_m": [
+   0.0364,
+   0.01848,
+   0.016
+  ],
+  "volume_visual_cm3": 3.63,
+  "volume_collision_cm3": 3.725,
+  "mass_g": 28.49,
+  "ref_mass_g": 26.0,
+  "n_collision_pieces": 2,
+  "visual_faces": 7868
+ },
+ "hex_nut_m16": {
+  "standard": "ISO 4032 M16",
+  "material": "steel class 8, plain oiled",
+  "density": 7850.0,
+  "bbox_m": [
+   0.024,
+   0.02771,
+   0.0148
+  ],
+  "volume_visual_cm3": 4.295,
+  "volume_collision_cm3": 4.258,
+  "mass_g": 33.71,
+  "ref_mass_g": 33.3,
+  "n_collision_pieces": 12,
+  "visual_faces": 768
+ },
+ "hex_nut_m12": {
+  "standard": "ISO 4032 M12",
+  "material": "steel class 8, zinc plated",
+  "density": 7850.0,
+  "bbox_m": [
+   0.018,
+   0.02078,
+   0.0108
+  ],
+  "volume_visual_cm3": 1.748,
+  "volume_collision_cm3": 1.747,
+  "mass_g": 13.72,
+  "ref_mass_g": 15.9,
+  "n_collision_pieces": 12,
+  "visual_faces": 768
+ },
+ "shaft_coupler_8mm": {
+  "standard": "catalogue rigid set-screw coupler D20 L25 bore 8",
+  "material": "aluminium 6061, clear anodised",
+  "density": 2700.0,
+  "bbox_m": [
+   0.02,
+   0.02,
+   0.025
+  ],
+  "volume_visual_cm3": 6.428,
+  "volume_collision_cm3": 6.478,
+  "mass_g": 17.35,
+  "ref_mass_g": 17.0,
+  "n_collision_pieces": 12,
+  "visual_faces": 648
+ },
+ "bearing_608": {
+  "standard": "608-2RS (ISO 15) 8x22x7",
+  "material": "chrome steel 52100, rubber seals",
+  "density": 7850.0,
+  "bbox_m": [
+   0.022,
+   0.022,
+   0.007
+  ],
+  "volume_visual_cm3": 2.205,
+  "volume_collision_cm3": 2.271,
+  "mass_g": 17.31,
+  "ref_mass_g": 12.0,
+  "n_collision_pieces": 12,
+  "visual_faces": 1152
+ },
+ "washer_m10": {
+  "standard": "ISO 7089 M10 (10.5 x 20 x 2)",
+  "material": "steel, zinc plated",
+  "density": 7850.0,
+  "bbox_m": [
+   0.02,
+   0.02,
+   0.002
+  ],
+  "volume_visual_cm3": 0.454,
+  "volume_collision_cm3": 0.444,
+  "mass_g": 3.56,
+  "ref_mass_g": 4.4,
+  "n_collision_pieces": 12,
+  "visual_faces": 384
+ },
+ "hex_standoff_m4x20": {
+  "standard": "M4x20 F-F hex standoff, 7 mm AF",
+  "material": "brass, nickel plated",
+  "density": 8500.0,
+  "bbox_m": [
+   0.007,
+   0.00808,
+   0.02
+  ],
+  "volume_visual_cm3": 0.678,
+  "volume_collision_cm3": 0.674,
+  "mass_g": 5.76,
+  "ref_mass_g": 6.0,
+  "n_collision_pieces": 12,
+  "visual_faces": 216
+ },
+ "l_bracket_25": {
+  "standard": "angle bracket 25x25x20, t=2.5",
+  "material": "steel sheet, zinc plated",
+  "density": 7850.0,
+  "bbox_m": [
+   0.025,
+   0.02,
+   0.025
+  ],
+  "volume_visual_cm3": 2.258,
+  "volume_collision_cm3": 2.5,
+  "mass_g": 17.72,
+  "ref_mass_g": 17.0,
+  "n_collision_pieces": 2,
+  "visual_faces": 220
+ }
+}

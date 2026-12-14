@@ -14,6 +14,53 @@ Every real problem hit while building Kitting Cell v0, and how it was fixed. New
 
 ---
 
+### Bolt rolled off-axis or landed on the pocket lip  (2026-12-14, env/assets/parts)
+- Symptom: grasp check, bolt seated 18/20. In the failures the bolt either sat 8.5 mm high and tilted 11 deg (one end
+  on the lip) or rolled 32 deg onto a head corner after release.
+- Cause: (1) the grip point was 6.8 mm from the bolt's centre of mass (the head is heavy), so the bolt pivoted
+  between the pads; (2) the pocket left only 1.8 mm at each end; (3) releasing 3 mm above the floor let a lying,
+  rollable part drop and roll.
+- Fix: grip at `offset=(-2.5 mm, 0)` (close to the CoM, still clear of the head); bolt pocket 43 mm long (3.3 mm per end);
+  release 1 mm above the resting height. The expert's 3 mm release height will hit the same rolling problem.
+- Verified by: `python -m env.assets.parts.grasp_check --trials 20`: bolt 19/20 seated, M16 nut 20/20, coupler 20/20,
+  M12 nut grasped+carried 20/20. The remaining bolt miss (seed 501) rolled ~9 deg in the grip and was dragged by a pad
+  on retreat, the same failure as "Part dragged out of the tray after release" above.
+
+### Industrial parts: holes and concave shapes aren't physical as one mesh  (2026-12-14, env/assets/parts)
+- Symptom: MuJoCo collides every mesh geom as its convex hull, so a nut or coupler mesh would behave as a solid
+  puck and an L-bracket as a wedge.
+- Fix: `env/assets/parts/generate.py` builds each part as a union of convex pieces (12 wedges around a bore,
+  head + shank for the bolt). Collision volume is within 1–3% of the visual mesh, so CoACD isn't needed.
+- Verified by: `python -m env.assets.parts.generate` asserts every piece is convex and prints the volume ratio.
+
+### Metal friction was silently ignored  (2026-12-14, env)
+- Symptom: setting the parts' sliding friction to steel values (0.35–0.45) changed nothing.
+- Cause: MuJoCo combines two geoms' friction with max(), so the table (1.0) and pads (1.5) always won.
+- Fix: industrial part collision geoms get `priority=1` (their friction wins against table/tray) and the pads
+  get `priority=2` in that part set (the grasp still uses pad friction). The blocks set is unchanged.
+- Verified by: `python -m env.assets.parts.grasp_check --trials 20`.
+
+### Held-part and collision detection assumed one geom per part  (2026-12-14, env)
+- Symptom (caught while wiring the mesh parts in, before any run): `_held_part`/`_arm_collision` looked up the single
+  `<name>_geom`, which for mesh parts is a non-colliding proxy. Also, the two pads can touch *different* convex pieces
+  of a nut, so even per-piece lookup would never see "both pads on one geom".
+- Fix: `KittingEnv.geom_part` maps every colliding geom to its part; `_held_part` counts pads per part, not per geom.
+- Verified by: grasp_check reports grasped/carried from `info["gripper_holding"]`.
+
+### A nut rotated 30 deg off its hex pocket still counted as seated  (2026-12-14, env)
+- Symptom: dropping the M16 nut into its hex pocket at 20–30 deg yaw: it rested 2–3 mm high on the lip's corners
+  (the nut's chamfer lets it sink partway) and the 4 mm seating tolerance accepted it.
+- Fix: hex pocket tightened to 26 mm across flats (1 mm clearance). Pocketed parts use a 1.5 mm height tolerance
+  against a measured resting height (`grasp["rest_z"]`; the bolt rests tilted ~5 deg on its head).
+- Verified by: drop test, 0/10 deg -> seated, 20/30 deg -> not seated.
+
+### Round coupler stalled mid-carry with wrist_roll at its limit  (2026-12-14, env/assets/parts grasp check)
+- Symptom: the check's carry move stopped 12 cm short of the slot, wrist_roll pinned at 2.84 rad.
+- Cause: the place yaw was taken from the pocket yaw only; a round part fits the pocket at any yaw, so the
+  check should have searched all yaws for a reachable wrist roll.
+- Fix: `sym_deg=0` parts search 12 yaws for the place. Same issue applies to any expert using the grasp metadata.
+- Verified by: coupler 20/20 seated.
+
 ### DAgger: the scripted expert can't be queried on arbitrary states  (2026-12-14, dagger)
 - Symptom: the expert keeps a waypoint plan and a commanded joint vector that leads the measured joints, so on ACT-visited states a fresh expert would e.g. re-plan a pick while holding a part (opening the gripper and dropping it), and a shadow expert drifts away from the real arm.
 - Cause: stateful expert; labels depend on its plan phase, not only on sim state.
