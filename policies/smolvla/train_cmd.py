@@ -1,6 +1,6 @@
 """Single source of truth for the SmolVLA `lerobot-train` command (LeRobot 0.7.1).
 
-The DGX Spark sweep (sweep.py), the fallback Colab notebook and the smoke test all build their command
+The DGX Spark sweep (sweep.py) and the smoke test both build their command
 here, so the flags verified by the smoke test are the flags that run on the GPU.
 
     python -m policies.smolvla.train_cmd --dataset-root datasets/kitting_expert_v0 \

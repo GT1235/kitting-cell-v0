@@ -7,7 +7,7 @@ the report: *how many demos does a pretrained VLA need compared with ACT from sc
 run on a station?*
 
 **Training runs on the DGX Spark** (GB10, ARM64 Ubuntu, CUDA, 128 GB unified memory). SmolVLA fits with room
-to spare. There is no CPU training path: `sweep.py --run` refuses to start without a CUDA GPU.
+to spare. There is no CPU or Colab training path: `sweep.py --run` refuses to start without a CUDA GPU.
 
 Pinned to **LeRobot 0.7.1** (Python >= 3.12). Flags checked against the 0.7.1 source and the LeRobot SmolVLA docs.
 
@@ -22,7 +22,6 @@ Pinned to **LeRobot 0.7.1** (Python >= 3.12). Flags checked against the 0.7.1 so
 | `make_tiny_vlm.py`, `make_tiny_base.py` | Tiny random-weight stand-ins for SmolVLM2 and `smolvla_base`, so the code check needs no download |
 | `make_dummy_dataset.py` | Synthetic dataset in the docs/STATUS.md schema (noise, testing only) |
 | `smoke_test.py` | Done-when command (code check, not training) |
-| `train_smolvla_colab.ipynb` | Fallback only, if the Spark is unavailable. Same commands |
 
 ## Done when
 
