@@ -64,20 +64,28 @@ image. If env/ ever puts depth in the observation as `obs["overhead_depth"]`, th
 - `policy.py` — `CodedPolicy` (planner + waypoint executor)
 - `check_perception.py` — offline perception check against ground truth (scoring only)
 
-## Results (2026-12-14, 50 seeded episodes per condition, `--long-run-minutes 0`)
+## Results (eval split v1, 50 seeded episodes per condition, blocks part set, code at 7d80d7d)
 
-| condition | success (Wilson 95% CI) | parts placed | parts/hour |
-|---|---|---|---|
-| nominal | 100% [93%, 100%] | 150/150 | 806 |
-| new_positions | 100% [93%, 100%] | 150/150 | 812 |
-| distractor | 100% [93%, 100%] | 150/150 | 799 |
-| lighting_camera | 100% [93%, 100%] | 150/150 | 800 |
-| tray_offset | 100% [93%, 100%] | 150/150 | 802 |
+Full table with the expert alongside: `eval/results/table.md`; plots: `eval/plots/coded/`.
 
-Perception (`check_perception --episodes 10`): mean part position error 0.3–0.7 mm in every condition with
-self-calibration; without it, `lighting_camera` is 32 mm mean / 256 mm max. The few 5–8 mm maxima are parts partly
-under the arm at home, which the policy flags as `occluded` and re-looks at before picking.
+| split | condition | success (Wilson 95% CI) | parts/hour | main failure |
+|---|---|---|---|---|
+| dev | nominal, new_positions, distractor, lighting_camera, tray_offset | 100% [93%, 100%] each | ~800 | none |
+| hard | clutter | 100% [93%, 100%] | 806 | none |
+| hard | part_variants | 96% [87%, 99%] | 690 | timeout (2) |
+| hard | sensor_noise | 0% [0%, 7%] | 40 | timeout (49) |
+| heldout | size_variation | 100% [93%, 100%] | 795 | none |
+| heldout | touching_parts | 94% [84%, 98%] | 648 | misaligned (3) |
+| heldout | tray_rotated | 94% [84%, 98%] | 642 | misaligned (3) |
+| heldout | same_color_distractor | 38% [26%, 52%] | 204 | wrong_slot (25) |
+| heldout | color_shift | 18% [10%, 31%] | 131 | timeout (38) |
+| heldout | lying_cylinder | 10% [4%, 21%] | 135 | misaligned (40) |
+| heldout | depth_noise | 0% [0%, 7%] | 0 | timeout (50) |
 
-The sim is clean (perfect depth, no sensor noise, rigid known parts), so a coded pipeline saturates it. To separate
-coded from learned policies, the conditions would need what breaks hand-written perception on real cells: depth
-noise and dropouts, specular/transparent parts, unknown part variants, clutter and touching parts.
+Long run (30 sim-min, nominal): 360 parts, 120 trays, 0 stalls, 0 failure events, 720 parts/h.
+
+On clean inputs the program is perfect and slightly faster than the expert. It breaks exactly where hand-written
+perception breaks on real cells: noisy depth (the 10–40 mm height window and table-plane fit stop finding parts, so it
+idles to the timeout), shifted colours (fixed HSV windows), a look-alike distractor (it can't tell which red thing is
+the part), and a lying cylinder (top-down grasps can't stand it up; the expert fails this too). None of these were
+tuned on: the held-out split was run once.
