@@ -46,7 +46,7 @@ def run_episode(env, policy, seed: int, latency_steps: int = 0, record: bool = F
     frames = [_frame(env, obs)] if record else None
     lat = None
     while True:
-        a = adapter.to_np(policy.act(obs))
+        a = adapter.to_np(policy.act(obs, info))
         lat = lat or LatencyBuffer(latency_steps, a)
         obs, _, terminated, truncated, info = env.step(lat(a))
         tracker.update(info)
@@ -80,7 +80,7 @@ def run_long(env, policy, seed: int, sim_minutes: float, stall_seconds: float = 
     placed = stalls = trays = recoveries = 0
     lat = None
     for _ in range(total_steps):
-        a = adapter.to_np(policy.act(obs))
+        a = adapter.to_np(policy.act(obs, info))
         lat = lat or LatencyBuffer(latency_steps, a)
         # truncation is ignored: the long run has its own clock
         obs, _, terminated, _, info = env.step(lat(a))
@@ -94,8 +94,7 @@ def run_long(env, policy, seed: int, sim_minutes: float, stall_seconds: float = 
             stalls += bool(stalled and not terminated)
             info = u.respawn_parts()
             check_info(info)
-            if hasattr(policy, "on_respawn"):
-                policy.on_respawn()
+            policy.on_respawn()
             tracker.reset_batch(info)
     s = tracker.summary()
     placed += s["n_placed"]

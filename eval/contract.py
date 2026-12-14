@@ -33,10 +33,12 @@ info (every reset and step) must contain:
 
 Policy
 ------
-    policy.reset(seed: int) -> None
-    policy.act(obs) -> np.ndarray action
+    policy.reset(seed: int | None = None) -> None
+    policy.act(obs, info=None) -> np.ndarray action
     policy.on_respawn() -> None   (optional, long run)
-Privileged policies (the scripted expert) get the env in their constructor.
+Only the scripted expert is given info (and the env in its constructor);
+eval/adapter.py withholds info from every other policy.
+Authoritative version: docs/STATUS.md "Shared interface contract".
 """
 
 CONTROL_HZ = 30
