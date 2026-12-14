@@ -19,16 +19,15 @@ from pathlib import Path
 import numpy as np
 
 from . import adapter, plots
-from .contract import CONDITIONS, CONTROL_HZ, FAILURE_LABELS
+from . import splits
+from .contract import CONTROL_HZ, FAILURE_LABELS
 from .metrics import wilson_ci
 from .runner import run_episode, run_long
 
 HERE = Path(__file__).resolve().parent
 
 
-def episode_seed(cond_idx: int, ep: int, base: int) -> int:
-    # Same seeds for every policy, so cells are paired across policies.
-    return base + 10_000 * cond_idx + ep
+REPO = HERE.parent
 
 
 def _run_chunk(job):
@@ -120,9 +119,14 @@ def main(argv=None):
     ap.add_argument("--policy", required=True, choices=["expert", "act", "act_dagger", "smolvla", "smolvla_dagger",
                                                         "diffusion", "diffusion_dagger", "coded", "random"])
     ap.add_argument("--checkpoint", help="checkpoint for learned policies (act, smolvla, diffusion, *_dagger)")
-    ap.add_argument("--conditions", nargs="+", default=list(CONDITIONS), choices=CONDITIONS)
+    ap.add_argument("--split", choices=list(splits.SPLITS), default="dev",
+                    help="dev (default) or the frozen heldout stress split; see eval/splits.py")
+    ap.add_argument("--conditions", nargs="+", choices=splits.all_conditions(),
+                    help="subset of the split's conditions (default: all of them)")
     ap.add_argument("--episodes", type=int, default=50)
-    ap.add_argument("--seed", type=int, default=0, help="base seed")
+    ap.add_argument("--dataset-log", nargs="*", type=Path, default=None,
+                    help="generation_log.json files whose seeds eval must not reuse "
+                         "(default: every datasets/*/generation_log.json)")
     ap.add_argument("--max-episode-seconds", type=float, default=60.0, help="sim seconds before timeout")
     ap.add_argument("--latency-steps", type=int, default=0,
                     help="delay actions this many control steps (match hardware latency)")
@@ -135,20 +139,32 @@ def main(argv=None):
                     help="output root (default eval/, or eval/stub_out/ with the stub env)")
     a = ap.parse_args(argv)
 
+    split = splits.SPLITS[a.split]
+    a.conditions = a.conditions or list(split["conditions"])
+    wrong = [c for c in a.conditions if c not in split["conditions"]]
+    if wrong:
+        ap.error(f"{wrong} are not in the {a.split} split")
+    if splits.split_hash() != splits.SPLIT_HASH:
+        raise SystemExit("eval/splits.py changed without bumping SPLIT_VERSION/SPLIT_HASH; see its docstring")
+    logs = a.dataset_log if a.dataset_log is not None else sorted(REPO.glob("datasets/*/generation_log.json"))
     stub = adapter.resolve_stub(a.stub)
     a.out = a.out or (HERE / "stub_out" if stub else HERE)
     label = a.policy  # <x>_dagger uses the <x> wrapper with the DAgger checkpoint
     loader = a.policy.removesuffix("_dagger")
     results, plot_dir, vid_dir = a.out / "results", a.out / "plots", a.out / "videos"
     results.mkdir(parents=True, exist_ok=True)
-    print(f"policy={label} env={'STUB' if stub else 'env/'} conditions={a.conditions} "
-          f"episodes={a.episodes} latency={a.latency_steps} steps")
+    sfx = "" if a.split == "dev" else f"_{a.split}"
+    print(f"policy={label} env={'STUB' if stub else 'env/'} split={a.split} v{splits.SPLIT_VERSION} "
+          f"conditions={a.conditions} episodes={a.episodes} latency={a.latency_steps} steps")
 
     t0 = time.time()
     episodes: dict[str, list] = {}
     jobs = []
+    all_seeds = [splits.episode_seed(c, e) for c in a.conditions for e in range(a.episodes)]
+    splits.check_disjoint_from_training(all_seeds + [splits.LONG_RUN_SEED], logs)
+    print(f"  eval seeds disjoint from training (< {splits.TRAIN_SEED_MAX + 1}) and from {len(logs)} dataset log(s)")
     for cond in a.conditions:
-        seeds = [episode_seed(CONDITIONS.index(cond), e, a.seed) for e in range(a.episodes)]
+        seeds = [splits.episode_seed(cond, e) for e in range(a.episodes)]
         chunks = np.array_split(seeds, max(1, a.workers)) if a.workers > 1 else [seeds]
         jobs += [(loader, cond, [int(s) for s in c], stub, a.max_episode_seconds, a.latency_steps, a.checkpoint)
                  for c in chunks if len(c)]
@@ -172,18 +188,19 @@ def main(argv=None):
                                 **{f"events_{k}": v for k, v in e["events"].items()},
                                 part_outcomes=json.dumps({str(k): v for k, v in e["outcomes"].items()})))
         s = summarize(label, cond, eps)
+        s.update(split=a.split, split_version=splits.SPLIT_VERSION, split_hash=splits.SPLIT_HASH)
         sum_rows.append(s)
         print(f"  {cond:16s} success {s['success_rate']:.0%} [{s['ci_low']:.0%},{s['ci_high']:.0%}]  "
               f"parts {s['part_rate']:.0%}  {s['parts_per_hour']:.0f} parts/h  "
               + " ".join(f"{l}={s[f'fail_{l}']}" for l in FAILURE_LABELS if s[f"fail_{l}"]))
-    write_csv(results / f"episodes_{label}.csv", ep_rows)
-    write_csv(results / f"summary_{label}.csv", sum_rows)
+    write_csv(results / f"episodes_{label}{sfx}.csv", ep_rows)
+    write_csv(results / f"summary_{label}{sfx}.csv", sum_rows)
 
-    if a.long_run_minutes > 0:
-        env = adapter.make_env("nominal", a.seed, stub, a.long_run_minutes * 60 + 60,
+    if a.long_run_minutes > 0 and a.split == "dev":
+        env = adapter.make_env("nominal", splits.LONG_RUN_SEED, stub, a.long_run_minutes * 60 + 60,
                                render_cameras=loader in adapter.NEEDS_IMAGES)
         pol = adapter.make_policy(loader, env, stub, a.checkpoint)
-        lr = run_long(env, pol, a.seed + 999_999, a.long_run_minutes, a.stall_seconds, a.latency_steps)
+        lr = run_long(env, pol, splits.LONG_RUN_SEED, a.long_run_minutes, a.stall_seconds, a.latency_steps)
         lr = {"policy": label, **lr}
         write_csv(results / f"long_run_{label}.csv", [lr])
         print(f"  long run {a.long_run_minutes:.0f} sim-min: {lr['parts_placed']} parts, "
@@ -197,7 +214,7 @@ def main(argv=None):
     (results / "table.md").write_text(
         ("> STUB ENV: harness test only, not real results.\n\n" if stub else "") + plots.markdown_table(results))
     print(f"wrote {len(ep_rows)} episodes, {len(figs)} plots, {len(vids)} videos in {time.time() - t0:.0f}s")
-    for p in [results / f"summary_{label}.csv", *figs, *vids]:
+    for p in [results / f"summary_{label}{sfx}.csv", *figs, *vids]:
         print("  ", p.relative_to(a.out.parent) if a.out.parent in p.parents else p)
 
 

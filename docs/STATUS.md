@@ -14,8 +14,8 @@ Legend: ✅ done (done-when command was run and passed) · 🟡 in progress · �
 | 4 | Expert + demos | `expert/` | 🟡 expert ✅ 50/50 nominal; 200-demo dataset generating | `python -m expert.evaluate --episodes 50` prints success ≥ 90% on nominal; `python -m expert.generate --num-demos 200` writes a LeRobotDataset that `python -m expert.check_dataset` loads |
 | 5 | Eval harness | `eval/` | 🟡 (PR #3) | `python -m eval.run --policy expert` writes `eval/results/*.csv`, `eval/plots/*.png`, and ≥2 videos in `eval/videos/` |
 | 6 | ACT (DGX Spark training + local wrapper) | `policies/act/` | 🟡 (merged; retargeting Colab → DGX Spark) | `python -m policies.act.smoke_test` (wrapper/CLI plumbing check only) and a real `lerobot-train` run **on the DGX Spark GPU**. No CPU or Colab training. |
-| 7 | Coded baseline | `policies/coded/` | ⬜ (Phase 3) | `python -m eval.run --policy coded --conditions nominal` prints a success rate |
-| 8 | DAgger round | `dagger/` | ⬜ (Phase 3) | `python -m dagger.run_round --checkpoint <ckpt>` writes an aggregated dataset + a matched-control dataset |
+| 7 | Coded baseline | `policies/coded/` | ✅ 250/250 on all 5 conditions (50 eps each), ~800 parts/h | `python -m eval.run --policy coded --conditions nominal` prints a success rate |
+| 8 | DAgger round | `dagger/` | 🟡 code done, smoke test passes; real round waits for the ACT checkpoint (runs on the DGX Spark) | `python -m dagger.smoke_test` (code test); real: `python -m dagger.run_round --checkpoint <ckpt> --device cuda` writes an aggregated dataset + a matched-control dataset |
 
 ## Shared interface contract (everyone codes against this)
 
@@ -32,6 +32,9 @@ frame = env.render()   # overhead RGB frame
   clutter = parts 3.0-3.6 cm apart in a tight cluster; part_variants = each part scaled 0.85-1.15x + colour shift
   (use `env.part_size(i)` / `env.part_half_height(i)`, not PartType.size); sensor_noise = RGB noise + gain jitter,
   depth noise 2 mm + 1% dropouts, joint encoder noise 0.003 rad.
+- `HELDOUT_CONDITIONS` (frozen in eval/splits.py, implemented in env/): depth_noise, same_color_distractor,
+  touching_parts, lying_cylinder, size_variation, color_shift, tray_rotated. `env.part_shape(i)` gives the current
+  shape and `env.tray_yaw` the tray rotation (slot positions and seating already account for it).
 - `make_env(..., overhead_depth=True)` adds `obs["overhead_depth"]`: float32 (H, W), metres along the optical axis.
   (nominal = training distribution; new_positions = part spawn region shifted/widened; distractor = extra
   non-target part on the table; lighting_camera = light + camera pose jitter; tray_offset = tray shifted).
@@ -54,8 +57,11 @@ frame = env.render()   # overhead RGB frame
 - `env.unwrapped.respawn_parts()` respawns the target parts in the source area without resetting the arm
   (for the 30-sim-minute long run). `env.unwrapped.model` / `.data` expose MuJoCo.
 
-### Seed ranges (disjoint)
-- eval: < 50,000 · expert demos: 100,000-999,999 (`expert.generate --start-id`, default 100,000) · DAgger: 1M-4M
+### Seed ranges (disjoint; eval/splits.py is the source of truth)
+- training (expert demos, DAgger rollouts, tuning): 0-999,999. Expert demos default to 100,000+
+  (`expert.generate --start-id`). DAgger uses 50,000-89,999 (`dagger/collect.py`) and writes its seeds to
+  each dataset's `generation_log.json`.
+- eval: dev 1,000,000+, heldout 2,000,000+, long run 3,000,000.
 
 ### Dataset (`expert/` writes, `policies/act/` + `dagger/` read)
 LeRobotDataset v3 (lerobot 0.7.1), fps 30, robot_type `so101_sim`:
@@ -79,6 +85,17 @@ Expert: `from expert import ScriptedExpert; pol = ScriptedExpert(env)` (reads pr
 - Training: **DGX Spark only** (aarch64, CUDA). No CPU training, no Colab.
 - Sim, demo generation, eval and the CPU inference wrapper run anywhere (laptop or Spark).
 
+### Seed ranges (frozen in `eval/splits.py`; everyone must respect them)
+- `0 – 999,999`: training only (expert demos, DAgger rollouts, validation, tuning). **Never generate data at seeds ≥ 1,000,000.**
+- `1,000,000+`: eval dev split · `1,500,000+`: eval hard split · `2,000,000+`: eval heldout split · `3,000,000`: eval long run.
+- `eval/` refuses to run if an eval seed is in the training range or in any `datasets/*/generation_log.json`.
+
+### Eval splits
+- **dev**: the 5 `CONDITIONS` above. Tune against these.
+- **hard**: env's `HARD_CONDITIONS` (`clutter`, `part_variants`, `sensor_noise`). Tunable like dev.
+- **heldout** (frozen 2026-12-14, nobody tunes against it): `depth_noise`, `same_color_distractor`, `touching_parts`,
+  `lying_cylinder`, `size_variation`, `color_shift`, `tray_rotated`. Definitions in `eval/splits.py`.
+
 ## Requests between workstreams
 - **parts -> sim/expert** (2026-12-14): `make_env(..., part_set="industrial")` swaps the blocks for an ISO M10x30 bolt,
   M16 nut and 8 mm shaft coupler (M12 nut distractor) with fitted tray pockets. Per-part grasp metadata is in
@@ -86,4 +103,15 @@ Expert: `from expert import ScriptedExpert; pol = ScriptedExpert(env)` (reads pr
   in `env/assets/parts/README.md`. A reference pick-and-place that uses only that metadata seats every part
   (`python -m env.assets.parts.grasp_check`). For expert/ to use it: grasp across `close_axis` (bolt: across the shank,
   not along it), place at `pocket_yaw` mod `sym_deg` (the nut's hex pocket rejects a nut rotated >~15 deg), and pads at
-  `pad_z`. `part_variants` only varies mass for mesh parts.
+  `pad_z`. `part_variants` only varies mass for mesh parts. The heldout conditions run with `part_set="industrial"`
+  but `size_variation`, `color_shift` and `same_color_distractor` only change the invisible proxy geom of a mesh
+  part (no visible or physical effect), so for now treat them as blocks-only conditions.
+- **coded → env**: please add the overhead depth image to the observation as `obs["overhead_depth"]` (float32 (H, W),
+  metres along the optical axis, same camera/resolution as `overhead`). `policies/coded` renders it itself through
+  `policies/coded/camera.py:DepthSensor` until then, and switches automatically when the key exists.
+- **coded → expert**: the open moving jaw can knock a neighbouring part over during the descent (e.g. `nominal`
+  seed 6: picking the red cube tips the blue cylinder). The 20× clearance weight in `_grasp_yaw` loses to wrist
+  roll travel; `policies/coded` fixed the same issue with a jaw-footprint check and a 1000× weight.
+- ~~eval → env: implement the 7 heldout conditions~~ done (main 23bd6d9).
+- **eval → expert / dagger**: keep every training seed below 1,000,000 (expert `--start-id` help updated). DAgger:
+  record rollout seeds in your dataset's `generation_log.json` (`episodes[].seed`) so eval's overlap check covers them.
