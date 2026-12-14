@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from expert.generate import DEFAULT_ROOT, REPO_ID
+from expert.generate import DEFAULT_ROOT, repo_id_for
 
 
 def main():
@@ -22,6 +22,7 @@ def main():
     args = ap.parse_args()
     from lerobot.datasets import LeRobotDataset
 
+    REPO_ID = repo_id_for(args.root)
     ds = LeRobotDataset(REPO_ID, root=args.root)
     f = ds.features
     assert ds.fps == 30, ds.fps
